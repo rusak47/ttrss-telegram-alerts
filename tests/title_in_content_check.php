@@ -86,4 +86,23 @@ $out10 = $mk(str_repeat("a", 600));
 assert(mb_strlen($out10, 'UTF-8') === 500, "truncated_to_500");
 echo "PASS truncation_at_500\n";
 
+// Test 11: td -> space (label:value on one line), tr/br -> newline (rows separated)
+$html11 = '<tr><td>Местонахождение:</td><td>Рига, Дарзини [Карта]</td></tr>'
+         . '<tr><td>Площадь:</td><td>24 м2</td></tr>';
+$out11 = $mk($html11);
+assert($out11 === "Местонахождение: Рига, Дарзини [Карта]\nПлощадь: 24 м2",
+    "td_space_tr_newline, got: " . var_export($out11, true));
+echo "PASS td_space_tr_newline\n";
+
+// Test 12: br -> newline
+$out12 = $mk("Line one<br>Line two<br/>Line three");
+assert($out12 === "Line one\nLine two\nLine three", "br_newline, got: " . var_export($out12, true));
+echo "PASS br_newline\n";
+
+// Test 13: real sample01 ending — ss.com footer glued rows still separated
+$out13 = $mk("Цена: 1 100 € <br><table><tr><td>Местонахождение:</td><td>Другой [Карта]</td></tr>"
+           . "<tr><td>Площадь:</td><td>7 м2</td></tr><tr><td>Цена:</td><td>1 100 €</td></tr></table>");
+assert(strpos($out13, "Площадь: 7 м2\nЦена: 1 100 €") !== false, "sample01_footer_rows, got: " . var_export($out13, true));
+echo "PASS sample01_footer_rows\n";
+
 echo "ALL_OK\n";

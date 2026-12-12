@@ -45,16 +45,26 @@ class Af_Telegram_Alerts extends Plugin {
     }
 
     private function make_description($content) {
-        // Convert HTML content to readable plain text.
-        $description = html_entity_decode(
-            strip_tags((string)$content),
-            ENT_QUOTES,
-            "UTF-8"
-        );
+        // Same break-preserving strategy as feediron fi_mod_xpath plain_text:
+        // block-level boundaries become line breaks, table cells become spaces
+        // (so "label: value" pairs stay on one line), all other tags stripped.
+        $html = html_entity_decode((string)$content, ENT_QUOTES | ENT_XML1, "UTF-8");
 
-        // Normalize whitespace.
-        $description = preg_replace('/\s+/u', ' ', $description);
-        $description = trim($description ?? "");
+        // Block-level separators -> placeholder (strip_tags would eat real breaks).
+        $html = preg_replace(
+            '#<(?:br(?:\s[^>]*)?/?|/(?:p|div|tr|table|li|h[1-6]))>#i',
+            "\x01BR\x01",
+            $html
+        );
+        // Table cells: space keeps "label: value" contiguous on one line.
+        $html = preg_replace('#</(?:td|th)>#i', ' ', $html);
+
+        $html = strip_tags($html);
+        $html = preg_replace('/\s+/u', ' ', $html);
+        $html = preg_replace('/ ?\x01BR\x01 ?/', "\n", $html);
+        $html = preg_replace('/\n{2,}/', "\n", $html);
+        $html = preg_replace('/^(?:\n)+|(?:\n)+$/', '', $html);
+        $description = trim($html ?? "");
 
         // Limit to 500 Unicode characters (499 + 1-char ellipsis).
         if (function_exists("mb_strlen") &&
