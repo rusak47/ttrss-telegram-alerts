@@ -2,6 +2,10 @@
 
 class Af_Telegram_Alerts extends Plugin {
 
+    private const DEFAULT_ENDPOINT = "http://telegram-alerts:8080/events";
+    private const DEFAULT_TOKEN_FILE = "/run/secrets/telegram-alerts-token";
+    private ?int $bridge_down_until = null;
+
     function init($host) {
 
         $host->add_filter_action(
@@ -18,14 +22,61 @@ class Af_Telegram_Alerts extends Plugin {
 
     function about() {
         return [
-            0.1,
-            "Telegram notification bridge",
-            "Local"
+            0.1, //version
+            "Telegram notification bridge", //description
+            "rusak47" // author
         ];
     }
 
-    function api_version() {
-        return 2;
+    function api_version() { return 2; }
+
+    function hook_article_filter_action($article, $action) {
+        error_log(
+            "[TG_ACTION_INVOKED] " .
+            json_encode([
+                "action" => $action,
+                "guid" => $article["guid"] ?? null,
+                "title" => $article["title"] ?? null,
+                "feed" => $article["feed"] ?? null
+            ], JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR)
+        );
+
+        return $article;
+    }
+
+    private function make_description($content) {
+        // Convert HTML content to readable plain text.
+        $description = html_entity_decode(
+            strip_tags((string)$content),
+            ENT_QUOTES,
+            "UTF-8"
+        );
+
+        // Normalize whitespace.
+        $description = preg_replace('/\s+/u', ' ', $description);
+        $description = trim($description ?? "");
+
+        // Limit to 500 Unicode characters (499 + 1-char ellipsis).
+        if (function_exists("mb_strlen") &&
+            function_exists("mb_substr")) {
+
+            if (mb_strlen($description, "UTF-8") > 500) {
+                $description = mb_substr($description, 0, 499, "UTF-8") . "…";
+            }
+
+        } else {
+            // UTF-8-safe fallback when mbstring is unavailable.
+            $count = preg_match_all('/./us', $description, $characters);
+
+            if ($count !== false && $count > 500) {
+                $description = implode(
+                    "",
+                    array_slice($characters[0], 0, 499)
+                ) . "…";
+            }
+        }
+
+        return $description;
     }
 
     function hook_filter_triggered(
@@ -36,11 +87,19 @@ class Af_Telegram_Alerts extends Plugin {
         $matched_rules,
         $article_filter_actions
     ) {
-        // Collect label assignments from all matched filter actions.
+        // Collect and deduplicate assigned labels.
         $labels = [];
 
         foreach ($article_filter_actions as $action) {
-            if (($action["type"] ?? "") !== "label") {
+            // Suppress notifications if any matched filter requests deletion.
+            if (($action["type"] ?? "") === "filter") {
+                error_log(
+                    "[TG_NOTIFY_SKIPPED] Delete action detected. " .
+                    "Feed ID: " . $feed_id
+                );
+                //return;
+
+            } elseif (($action["type"] ?? "") !== "label") {
                 continue;
             }
 
@@ -51,9 +110,48 @@ class Af_Telegram_Alerts extends Plugin {
             }
         }
 
+        error_log(
+            "[TG_FILTER_ACTIONS] " .
+            json_encode(
+                $article_filter_actions,
+                JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR
+            )
+        );
+        error_log(
+            "[TG_MATCHED_FILTERS] " .
+            json_encode(
+                $matched_filters,
+                JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR
+            )
+        );
+
         // No label assignment means no notification event.
         if (empty($labels)) {
-            return;
+            error_log(
+                "[TG_NOTIFY_NO_LBLS] labels are missing"
+            );
+            //return;
+        }
+        error_log(
+            "[TG_NOTIFY_CONTENT] " . $article["content"]
+        );
+
+        // Case-insensitive comparison, including Latvian and Cyrillic text.
+        $normalized_content = $this->make_description($article["content"] ?? "");
+        $title = $article["title"] ?? "";
+        $title_cmp = $title !== "" ? rtrim($title, " .…") : "";
+        if ($title_cmp !== "") {
+            // Strip ALL whitespace from both for robust substring match
+            // (handles newline/space/punctuation differences between title and content)
+            $content_cmp = preg_replace("/\s+/u", "", $normalized_content);
+            $title_cmp = preg_replace("/\s+/u", "", $title_cmp);
+            if (function_exists("mb_stripos")) {
+                if (mb_stripos($content_cmp, $title_cmp, 0, "UTF-8") !== false) {
+                    $title = "";
+                }
+            } elseif (stripos($content_cmp, $title_cmp) !== false) {
+                $title = "";
+            }
         }
 
         $event = [
@@ -63,7 +161,8 @@ class Af_Telegram_Alerts extends Plugin {
             "article" => [
                 "guid" => $article["guid"] ?? null,
                 "guid_hashed" => $article["guid_hashed"] ?? null,
-                "title" => $article["title"] ?? "",
+                "title" => $title,
+                "description" => $normalized_content,
                 "link" => $article["link"] ?? "",
                 "timestamp" => $article["timestamp"] ?? null
             ],
@@ -71,22 +170,72 @@ class Af_Telegram_Alerts extends Plugin {
         ];
 
         error_log(
-            "[NOTIFY_EVENT] " .
-            json_encode($event, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR)
+            "[TG_NOTIFY_EVENT] " .
+            json_encode(
+                $event,
+                JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR
+            )
         );
 
-        // Keep the original diagnostic log while testing.
-        error_log(
-            "[TG_FILTER_TRIGGERED] " .
-            json_encode([
-                "feed_id" => $feed_id,
-                "owner_uid" => $owner_uid,
-                "article" => $article,
-                "matched_filters" => $matched_filters,
-                "matched_rules" => $matched_rules,
-                "actions" => $article_filter_actions
-            ], JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR)
-        );
+        $this->send_event($event);
     }
+
+    private function send_event($event) {
+        if ($this->bridge_down_until !== null && time() < $this->bridge_down_until) {
+            error_log("[TG_DELIVERY] Skipping send (circuit breaker active).");
+            return false;
+        }
+
+        $endpoint = getenv("TG_ALERTS_ENDPOINT") ?: self::DEFAULT_ENDPOINT;
+        $token_file = getenv("TG_ALERTS_TOKEN_FILE") ?: self::DEFAULT_TOKEN_FILE;
+
+        if (!is_readable($token_file)) {
+            error_log("[TG_DELIVERY] Token file is not readable.");
+            return false;
+        }
+
+        $raw = file_get_contents($token_file);
+        if ($raw === false || trim($raw) === "") {
+            error_log("[TG_DELIVERY] Token file is empty or unreadable.");
+            return false;
+        }
+        $token = trim($raw);
+
+        $payload = json_encode($event, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        if ($payload === false) {
+            error_log("[TG_DELIVERY] json_encode failed: " . json_last_error_msg());
+            return false;
+        }
+
+        $ch = curl_init($endpoint);
+
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $payload,
+            CURLOPT_HTTPHEADER => [
+                "Content-Type: application/json",
+                "Authorization: Bearer " . $token
+            ],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 3,
+            CURLOPT_TIMEOUT => 5
+        ]);
+
+        $response = curl_exec($ch);
+        $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $error = curl_error($ch);
+
+        curl_close($ch);
+
+        if ($response === false || $http_code !== 202) {
+            error_log("[TG_DELIVERY] Failed: HTTP " . $http_code . " " . $error . " " . $response);
+            $this->bridge_down_until = time() + 60;
+            return false;
+        }
+
+        $this->bridge_down_until = null;
+        error_log("[TG_DELIVERY] Accepted: " . $response);
+        return true;
+    }
+
 }
-?>
