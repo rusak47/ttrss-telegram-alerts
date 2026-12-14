@@ -89,6 +89,46 @@ class Af_Telegram_Alerts extends Plugin {
         return $description;
     }
 
+    // Extract image src URLs from article content, preserving order, deduplicated.
+    // If an <img> is wrapped in <a href="..."> pointing to a .jpg/.png/.webp,
+    // use that full-resolution URL instead of the thumbnail src.
+    private function extract_images($content): array {
+        $imgs = [];
+
+        // Pass 1: <a href><img src></a> pattern — prefer the href (full-res).
+        // If any href is an image file (jpg/png/webp/gif/bmp), use those and skip pass 2.
+        $pattern = '/<a\s[^>]*\bhref\s*=\s*("|\')(.*?)\1[^>]*>\s*<img\b[^>]*\bsrc\s*=\s*("|\')(.*?)\3/is';
+        $matches = [];
+        if (preg_match_all($pattern, (string)$content, $matches) && count($matches[2]) > 0) {
+            for ($i = 0; $i < count($matches[2]); $i++) {
+                $href = html_entity_decode(trim($matches[2][$i]), ENT_QUOTES, "UTF-8");
+                if ($href !== "" && preg_match('/\.(jpe?g|png|webp|gif|bmp)$/i', $href)) {
+                    $imgs[$href] = true;
+                } else {
+                    $src = html_entity_decode(trim($matches[4][$i] ?? ""), ENT_QUOTES, "UTF-8");
+                    if ($src !== "") {
+                        $imgs[$src] = true;
+                    }
+                }
+            }
+            if ($imgs) {
+                return array_keys($imgs);
+            }
+        }
+
+        // Pass 2: no valid full-res links found — fall back to bare <img> src.
+        if (preg_match_all('/<img\b[^>]*\bsrc\s*=\s*("|\')(.*?)\1/i', (string)$content, $matches)) {
+            foreach ($matches[2] as $src) {
+                $src = html_entity_decode(trim($src), ENT_QUOTES, "UTF-8");
+                if ($src !== "") {
+                    $imgs[$src] = true;
+                }
+            }
+        }
+
+        return $imgs ? array_keys($imgs) : [];
+    }
+
     function hook_filter_triggered(
         $feed_id,
         $owner_uid,
@@ -107,7 +147,7 @@ class Af_Telegram_Alerts extends Plugin {
                     "[TG_NOTIFY_SKIPPED] Delete action detected. " .
                     "Feed ID: " . $feed_id
                 );
-                //return;
+                return;
 
             } elseif (($action["type"] ?? "") !== "label") {
                 continue;
@@ -138,9 +178,9 @@ class Af_Telegram_Alerts extends Plugin {
         // No label assignment means no notification event.
         if (empty($labels)) {
             error_log(
-                "[TG_NOTIFY_NO_LBLS] labels are missing"
+                "[TG_NOTIFY_NO_LBLS] skip entry with no labels"
             );
-            //return;
+            return;
         }
         error_log(
             "[TG_NOTIFY_CONTENT] " . $article["content"]
@@ -174,7 +214,8 @@ class Af_Telegram_Alerts extends Plugin {
                 "title" => $title,
                 "description" => $normalized_content,
                 "link" => $article["link"] ?? "",
-                "timestamp" => $article["timestamp"] ?? null
+                "timestamp" => $article["timestamp"] ?? null,
+                "imgs" => $this->extract_images($article["content"] ?? "")
             ],
             "labels" => array_values($labels)
         ];
