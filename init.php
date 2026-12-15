@@ -1,7 +1,7 @@
 <?php
 
 class Af_Telegram_Alerts extends Plugin {
-
+    private const PLUG_NAME = "Af_Telegram_Alerts";
     private const DEFAULT_ENDPOINT = "http://telegram-alerts:8080/events";
     private const DEFAULT_TOKEN_FILE = "/run/secrets/telegram-alerts-token";
     private ?int $bridge_down_until = null;
@@ -14,10 +14,23 @@ class Af_Telegram_Alerts extends Plugin {
             "Log article payload (test)"
         );
 
+        // Broadcast to all plugins listening to it whenever any filter matches an article
+        // so it fires even when no filter explicitly invokes plugin
         $host->add_hook(
             PluginHost::HOOK_FILTER_TRIGGERED,
             $this
         );
+    }
+
+    private function has_plugin_action(array $article_filter_actions): bool {
+        foreach ($article_filter_actions as $action) {
+            if (($action["type"] ?? "") === "plugin" &&
+                strpos($action["param"] ?? "", self::PLUG_NAME) !== false) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     function about() {
@@ -30,6 +43,10 @@ class Af_Telegram_Alerts extends Plugin {
 
     function api_version() { return 2; }
 
+    // Called directly by RSSUtils, not via PluginHost hook mechanism.
+    // Only runs when a filter action has type:"plugin" AND
+    // param:"Af_Telegram_Alerts:probe" — i.e., an explicit invocation.
+    // But have a limited information regarding matching filters and corresponding actions
     function hook_article_filter_action($article, $action) {
         error_log(
             "[TG_ACTION_INVOKED] " .
@@ -129,6 +146,7 @@ class Af_Telegram_Alerts extends Plugin {
         return $imgs ? array_keys($imgs) : [];
     }
 
+    // Is fired by any matching filter (Global broadcast)
     function hook_filter_triggered(
         $feed_id,
         $owner_uid,
@@ -137,6 +155,12 @@ class Af_Telegram_Alerts extends Plugin {
         $matched_rules,
         $article_filter_actions
     ) {
+        // Guard: only proceed if a filter explicitly invokes this plugin via
+        // a type:"plugin" action with param containing plugin name.
+        if (!$this->has_plugin_action($article_filter_actions)) {
+            return;
+        }
+
         // Collect and deduplicate assigned labels.
         $labels = [];
 
