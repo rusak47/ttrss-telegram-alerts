@@ -20,6 +20,104 @@ class Af_Telegram_Alerts extends Plugin {
             PluginHost::HOOK_FILTER_TRIGGERED,
             $this
         );
+
+        $host->add_hook(
+            PluginHost::HOOK_PREFS_TAB,
+            $this
+        );
+
+        $host->add_hook(
+            PluginHost::HOOK_UPDATE_TASK,
+            $this
+        );
+    }
+
+    /**
+     * One-time label seed: when sync_labels flag is set, sends all available
+     * labels as a separate event so the bridge can populate its catalog.
+     * Flag is cleared immediately so this fires exactly once.
+     */
+    function hook_update_task($cli_options) {
+        if ($this->host->get($this, "sync_labels") !== "1") {
+            return;
+        }
+
+        $owner_uid = $_SESSION["uid"] ?? 0;
+
+        $labels = Labels::get_all((int)$owner_uid);
+
+        $event = [
+            "event" => "labels_sync",
+            "owner_uid" => (int)$owner_uid,
+            "available_labels" => $labels,
+        ];
+
+        $this->send_event($event);
+
+        // Clear flag so we don't resend on every update task
+        $this->host->set($this, "sync_labels", "0");
+    }
+
+    function hook_prefs_tab($args) {
+        if ($args != "prefPrefs") return;
+
+        $endpoint = $this->host->get($this, "endpoint") ?: self::DEFAULT_ENDPOINT;
+        $token_file = $this->host->get($this, "token_file") ?: self::DEFAULT_TOKEN_FILE;
+        $sync_labels = $this->host->get($this, "sync_labels") ?: "0";
+
+        ?>
+        <div dojoType="dijit.layout.AccordionPane"
+            title="<i class='material-icons'>extension</i> <?= __("Telegram Alerts") ?>">
+            <form dojoType="dijit.form.Form">
+
+                <header><?= __("Bridge endpoint URL:") ?></header>
+                <fieldset>
+                    <input dojoType="dijit.form.TextBox"
+                        name="endpoint"
+                        style="width: 400px;"
+                        value="<?= htmlspecialchars($endpoint) ?>"/>
+                </fieldset>
+
+                <header><?= __("Token file path:") ?></header>
+                <fieldset>
+                    <input dojoType="dijit.form.TextBox"
+                        name="token_file"
+                        style="width: 400px;"
+                        value="<?= htmlspecialchars($token_file) ?>"/>
+                </fieldset>
+
+                <header><?= __("Sync all labels once:") ?></header>
+                <fieldset>
+                    <input dojoType="dijit.form.CheckBox"
+                        name="sync_labels"
+                        value="1"
+                        <?php if ($sync_labels === "1"): ?>checked<?php endif; ?>/>
+                    <label><?= __("Send full label list as seed event (one-time).") ?></label>
+                </fieldset>
+
+                <hr/>
+
+                <?= \Controls\submit_tag(__("Save")) ?>
+
+                <script type="dojo/method" event="onSubmit" args="evt">
+                    evt.preventDefault();
+                    if (this.validate()) {
+                        Notify.progress('Saving data...', true);
+                        xhr.post("backend.php", this.getValues(), (reply) => {
+                            Notify.info(reply);
+                        })
+                    }
+                </script>
+            </form>
+        </div>
+        <?php
+    }
+
+    function save() : void {
+        $this->host->set($this, "endpoint", $_POST["endpoint"] ?? "");
+        $this->host->set($this, "token_file", $_POST["token_file"] ?? "");
+        $this->host->set($this, "sync_labels", $_POST["sync_labels"] ?? "0");
+        echo __("Configuration saved.");
     }
 
     private function has_plugin_action(array $article_filter_actions): bool {
@@ -261,8 +359,12 @@ class Af_Telegram_Alerts extends Plugin {
             return false;
         }
 
-        $endpoint = getenv("TG_ALERTS_ENDPOINT") ?: self::DEFAULT_ENDPOINT;
-        $token_file = getenv("TG_ALERTS_TOKEN_FILE") ?: self::DEFAULT_TOKEN_FILE;
+        $endpoint = $this->host->get($this, "endpoint")
+            ?: getenv("TG_ALERTS_ENDPOINT")
+            ?: self::DEFAULT_ENDPOINT;
+        $token_file = $this->host->get($this, "token_file")
+            ?: getenv("TG_ALERTS_TOKEN_FILE")
+            ?: self::DEFAULT_TOKEN_FILE;
 
         if (!is_readable($token_file)) {
             error_log("[TG_DELIVERY] Token file is not readable.");
