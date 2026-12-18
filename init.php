@@ -43,11 +43,9 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         return true;
     }
 
-    /**
-     * Not used: hook_update_task is not invoked by TT-RSS core.
-     * Kept as a no-op stub for API compatibility.
-     */
     function hook_update_task($cli_options) {
+        // Not used: hook_update_task is not invoked by TT-RSS core.
+        // Labels sync is triggered directly from save() instead.
         return;
     }
 
@@ -64,6 +62,26 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $host = $this->host ?: PluginHost::getInstance();
         $host->set($this, "endpoint", $_POST["endpoint"] ?? "");
         $host->set($this, "token_file", $_POST["token_file"] ?? "");
+        $host->set($this, "sync_labels", $_POST["sync_labels"] ?? "0");
+
+        /**
+         * One-time label seed: when sync_labels flag is set, sends all available
+         * labels as a separate event so the bridge can populate its catalog.
+         * Fires exactly once from save() when checkbox is toggled on.
+         */
+        if (($_POST["sync_labels"] ?? "0") === "1") {
+            $owner_uid = (int)($_SESSION["uid"] ?? 0);
+            if ($owner_uid > 0) {
+                $labels = Labels::get_all($owner_uid);
+                $this->send_event([
+                    "event" => "labels_sync",
+                    "owner_uid" => $owner_uid,
+                    "available_labels" => $labels,
+                ]);
+                // Auto-uncheck: only send once per toggle
+                $host->set($this, "sync_labels", "0");
+            }
+        }
 
         $reply = ['success' => true, 'message' => __('Configuration saved.')];
         echo json_encode($reply);
@@ -94,6 +112,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $host = $this->host ?: PluginHost::getInstance();
         $endpoint = $host->get($this, "endpoint") ?: self::DEFAULT_ENDPOINT;
         $token_file = $host->get($this, "token_file") ?: self::DEFAULT_TOKEN_FILE;
+        $sync_labels = $host->get($this, "sync_labels") ?: "0";
 
         ?>
         <form dojoType="dijit.form.Form" style="max-width: 500px;">
@@ -115,6 +134,15 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
                     name="token_file"
                     style="width: 100%;"
                     value="<?= htmlspecialchars($token_file) ?>"/>
+            </div>
+
+            <header><?= __("Sync all labels once:") ?></header>
+            <div style="margin-bottom: 15px;">
+                <input dojoType="dijit.form.CheckBox"
+                    name="sync_labels"
+                    value="1"
+                    <?php if ($sync_labels === "1"): ?>checked<?php endif; ?>/>
+                <label style="display: inline; margin-left: 5px;"><?= __("Send full label list as seed event (one-time).") ?></label>
             </div>
 
             <?= \Controls\submit_tag(__("Save")) ?>
