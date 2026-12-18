@@ -1,12 +1,15 @@
 <?php
 
-class Af_Telegram_Alerts extends Plugin {
+class Af_Telegram_Alerts extends Plugin implements IHandler {
     private const PLUG_NAME = "Af_Telegram_Alerts";
     private const DEFAULT_ENDPOINT = "http://telegram-alerts:8080/events";
     private const DEFAULT_TOKEN_FILE = "/run/secrets/telegram-alerts-token";
     private ?int $bridge_down_until = null;
+    /** @var PluginHost */
+    private $host;
 
     function init($host) {
+        $this->host = $host;
 
         $host->add_filter_action(
             $this,
@@ -22,102 +25,48 @@ class Af_Telegram_Alerts extends Plugin {
         );
 
         $host->add_hook(
-            PluginHost::HOOK_PREFS_TAB,
+            PluginHost::HOOK_PREFS_TABS,
             $this
         );
+    }
 
-        $host->add_hook(
-            PluginHost::HOOK_UPDATE_TASK,
-            $this
-        );
+    function csrf_ignore($method): bool {
+        $csrf_ignored = array("index", "save");
+        return array_search($method, $csrf_ignored) !== false;
+    }
+
+    function before(string $method): bool {
+        return true;
+    }
+
+    function after(): bool {
+        return true;
     }
 
     /**
-     * One-time label seed: when sync_labels flag is set, sends all available
-     * labels as a separate event so the bridge can populate its catalog.
-     * Flag is cleared immediately so this fires exactly once.
+     * Not used: hook_update_task is not invoked by TT-RSS core.
+     * Kept as a no-op stub for API compatibility.
      */
     function hook_update_task($cli_options) {
-        if ($this->host->get($this, "sync_labels") !== "1") {
-            return;
-        }
-
-        $owner_uid = $_SESSION["uid"] ?? 0;
-
-        $labels = Labels::get_all((int)$owner_uid);
-
-        $event = [
-            "event" => "labels_sync",
-            "owner_uid" => (int)$owner_uid,
-            "available_labels" => $labels,
-        ];
-
-        $this->send_event($event);
-
-        // Clear flag so we don't resend on every update task
-        $this->host->set($this, "sync_labels", "0");
+        return;
     }
 
-    function hook_prefs_tab($args) {
-        if ($args != "prefPrefs") return;
-
-        $endpoint = $this->host->get($this, "endpoint") ?: self::DEFAULT_ENDPOINT;
-        $token_file = $this->host->get($this, "token_file") ?: self::DEFAULT_TOKEN_FILE;
-        $sync_labels = $this->host->get($this, "sync_labels") ?: "0";
-
+    function hook_prefs_tabs(): void {
         ?>
-        <div dojoType="dijit.layout.AccordionPane"
-            title="<i class='material-icons'>extension</i> <?= __("Telegram Alerts") ?>">
-            <form dojoType="dijit.form.Form">
-
-                <header><?= __("Bridge endpoint URL:") ?></header>
-                <fieldset>
-                    <input dojoType="dijit.form.TextBox"
-                        name="endpoint"
-                        style="width: 400px;"
-                        value="<?= htmlspecialchars($endpoint) ?>"/>
-                </fieldset>
-
-                <header><?= __("Token file path:") ?></header>
-                <fieldset>
-                    <input dojoType="dijit.form.TextBox"
-                        name="token_file"
-                        style="width: 400px;"
-                        value="<?= htmlspecialchars($token_file) ?>"/>
-                </fieldset>
-
-                <header><?= __("Sync all labels once:") ?></header>
-                <fieldset>
-                    <input dojoType="dijit.form.CheckBox"
-                        name="sync_labels"
-                        value="1"
-                        <?php if ($sync_labels === "1"): ?>checked<?php endif; ?>/>
-                    <label><?= __("Send full label list as seed event (one-time).") ?></label>
-                </fieldset>
-
-                <hr/>
-
-                <?= \Controls\submit_tag(__("Save")) ?>
-
-                <script type="dojo/method" event="onSubmit" args="evt">
-                    evt.preventDefault();
-                    if (this.validate()) {
-                        Notify.progress('Saving data...', true);
-                        xhr.post("backend.php", this.getValues(), (reply) => {
-                            Notify.info(reply);
-                        })
-                    }
-                </script>
-            </form>
-        </div>
+        <div id="telegramAlertsTab" dojoType="dijit.layout.ContentPane"
+            href="backend.php?op=Af_Telegram_Alerts"
+            title="Telegram Alerts"></div>
         <?php
     }
 
     function save() : void {
-        $this->host->set($this, "endpoint", $_POST["endpoint"] ?? "");
-        $this->host->set($this, "token_file", $_POST["token_file"] ?? "");
-        $this->host->set($this, "sync_labels", $_POST["sync_labels"] ?? "0");
-        echo __("Configuration saved.");
+        header('Content-Type: application/json');
+        $host = $this->host ?: PluginHost::getInstance();
+        $host->set($this, "endpoint", $_POST["endpoint"] ?? "");
+        $host->set($this, "token_file", $_POST["token_file"] ?? "");
+
+        $reply = ['success' => true, 'message' => __('Configuration saved.')];
+        echo json_encode($reply);
     }
 
     private function has_plugin_action(array $article_filter_actions): bool {
@@ -140,6 +89,50 @@ class Af_Telegram_Alerts extends Plugin {
     }
 
     function api_version() { return 2; }
+
+    function index(): void {
+        $host = $this->host ?: PluginHost::getInstance();
+        $endpoint = $host->get($this, "endpoint") ?: self::DEFAULT_ENDPOINT;
+        $token_file = $host->get($this, "token_file") ?: self::DEFAULT_TOKEN_FILE;
+
+        ?>
+        <form dojoType="dijit.form.Form" style="max-width: 500px;">
+            <input dojoType="dijit.form.TextBox" style="display:none" name="op" value="Af_Telegram_Alerts"/>
+            <input dojoType="dijit.form.TextBox" style="display:none" name="method" value="index"/>
+            <input dojoType="dijit.form.TextBox" style="display:none" name="plugin" value="Af_Telegram_Alerts"/>
+
+            <header><?= __("Bridge endpoint URL:") ?></header>
+            <div style="margin-bottom: 10px;">
+                <input dojoType="dijit.form.TextBox"
+                    name="endpoint"
+                    style="width: 100%;"
+                    value="<?= htmlspecialchars($endpoint) ?>"/>
+            </div>
+
+            <header><?= __("Token file path:") ?></header>
+            <div style="margin-bottom: 10px;">
+                <input dojoType="dijit.form.TextBox"
+                    name="token_file"
+                    style="width: 100%;"
+                    value="<?= htmlspecialchars($token_file) ?>"/>
+            </div>
+
+            <?= \Controls\submit_tag(__("Save")) ?>
+
+            <script type="dojo/method" event="onSubmit" args="evt">
+                evt.preventDefault();
+                if (this.validate()) {
+                    Notify.progress('Saving...', true);
+                    // Override method to save for XHR POST
+                    dojo.query("input[name='method']").attr("value", "save");
+                    xhr.post("backend.php", this.getValues(), (reply) => {
+                        Notify.info(reply.message || reply);
+                    });
+                }
+            </script>
+        </form>
+        <?php
+    }
 
     // Called directly by RSSUtils, not via PluginHost hook mechanism.
     // Only runs when a filter action has type:"plugin" AND
@@ -359,10 +352,11 @@ class Af_Telegram_Alerts extends Plugin {
             return false;
         }
 
-        $endpoint = $this->host->get($this, "endpoint")
+        $host = $this->host ?: PluginHost::getInstance();
+        $endpoint = $host->get($this, "endpoint")
             ?: getenv("TG_ALERTS_ENDPOINT")
             ?: self::DEFAULT_ENDPOINT;
-        $token_file = $this->host->get($this, "token_file")
+        $token_file = $host->get($this, "token_file")
             ?: getenv("TG_ALERTS_TOKEN_FILE")
             ?: self::DEFAULT_TOKEN_FILE;
 
