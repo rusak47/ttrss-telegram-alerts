@@ -167,7 +167,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
     // param:"Af_Telegram_Alerts:probe" — i.e., an explicit invocation.
     // But have a limited information regarding matching filters and corresponding actions
     function hook_article_filter_action($article, $action) {
-        error_log(
+        $this->_error_log(
             "[TG_ACTION_INVOKED] " .
             json_encode([
                 "action" => $action,
@@ -286,10 +286,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         foreach ($article_filter_actions as $action) {
             // Suppress notifications if any matched filter requests deletion.
             if (($action["type"] ?? "") === "filter") {
-                error_log(
-                    "[TG_NOTIFY_SKIPPED] Delete action detected. " .
-                    "Feed ID: " . $feed_id
-                );
+                $this->_error_log("[TG_NOTIFY_SKIPPED] Delete action detected. Feed ID: " . $feed_id);
                 return;
 
             } elseif (($action["type"] ?? "") !== "label") {
@@ -303,14 +300,14 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             }
         }
 
-        error_log(
+        $this->_error_log(
             "[TG_FILTER_ACTIONS] " .
             json_encode(
                 $article_filter_actions,
                 JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR
             )
         );
-        error_log(
+        $this->_error_log(
             "[TG_MATCHED_FILTERS] " .
             json_encode(
                 $matched_filters,
@@ -320,14 +317,10 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
 
         // No label assignment means no notification event.
         if (empty($labels)) {
-            error_log(
-                "[TG_NOTIFY_NO_LBLS] skip entry with no labels"
-            );
+            $this->_error_log("[TG_NOTIFY_NO_LBLS] skip entry with no labels");
             return;
         }
-        error_log(
-            "[TG_NOTIFY_CONTENT] " . $article["content"]
-        );
+        $this->_error_log("[TG_NOTIFY_CONTENT] " . $article["content"]);
 
         // Case-insensitive comparison, including Latvian and Cyrillic text.
         $normalized_content = $this->make_description($article["content"] ?? "");
@@ -363,7 +356,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             "labels" => array_values($labels)
         ];
 
-        error_log(
+        $this->_error_log(
             "[TG_NOTIFY_EVENT] " .
             json_encode(
                 $event,
@@ -374,9 +367,20 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $this->send_event($event);
     }
 
+    // Timestamped logger: prepends [MM-dd H:i:s] and delegates to native error_log.
+    private function _error_log(string $message): void {
+        error_log("[" . date("m-d H:i:s") . "] " . $message);
+    }
+
     private function send_event($event) {
         if ($this->bridge_down_until !== null && time() < $this->bridge_down_until) {
-            error_log("[TG_DELIVERY] Skipping send (circuit breaker active).");
+            $remaining = $this->bridge_down_until - time();
+            $minutes = floor($remaining / 60);
+            $seconds = $remaining % 60;
+            $human_time = $minutes > 0
+                ? sprintf("%d minute%s, %d second%s", $minutes, $minutes > 1 ? "s" : "", $seconds, $seconds > 1 ? "s" : "")
+                : sprintf("%d second%s", $seconds, $seconds > 1 ? "s" : "");
+            $this->_error_log("[TG_DELIVERY] Skipping send (circuit breaker active, bridge down in " . $human_time . ").");
             return false;
         }
 
@@ -389,20 +393,20 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             ?: self::DEFAULT_TOKEN_FILE;
 
         if (!is_readable($token_file)) {
-            error_log("[TG_DELIVERY] Token file is not readable.");
+            $this->_error_log("[TG_DELIVERY] Token file is not readable.");
             return false;
         }
 
         $raw = file_get_contents($token_file);
         if ($raw === false || trim($raw) === "") {
-            error_log("[TG_DELIVERY] Token file is empty or unreadable.");
+            $this->_error_log("[TG_DELIVERY] Token file is empty or unreadable.");
             return false;
         }
         $token = trim($raw);
 
         $payload = json_encode($event, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
         if ($payload === false) {
-            error_log("[TG_DELIVERY] json_encode failed: " . json_last_error_msg());
+            $this->_error_log("[TG_DELIVERY] json_encode failed: " . json_last_error_msg());
             return false;
         }
 
@@ -427,13 +431,13 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         curl_close($ch);
 
         if ($response === false || $http_code !== 202) {
-            error_log("[TG_DELIVERY] Failed: HTTP " . $http_code . " " . $error . " " . $response);
+            $this->_error_log("[TG_DELIVERY] Failed: HTTP " . $http_code . " " . $error . " " . $response);
             $this->bridge_down_until = time() + 60;
             return false;
         }
 
         $this->bridge_down_until = null;
-        error_log("[TG_DELIVERY] Accepted: " . $response);
+        $this->_error_log("[TG_DELIVERY] Accepted: " . $response);
         return true;
     }
 
