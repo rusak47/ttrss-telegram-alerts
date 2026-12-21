@@ -1,9 +1,9 @@
 # af_telegram_alerts
 
-Telegram notification bridge plugin for Tiny Tiny RSS.
+Telegram notification bridge companion plugin for Tiny Tiny RSS.
 
 Forwards matched articles (and one-time label catalogs) from TT-RSS filter
-rules to an external Telegram bridge service over HTTP. The plugin does not
+rules to an external Telegram bridge service over HTTP(s). The plugin does not
 talk to Telegram directly; it POSTs JSON events to a bridge endpoint which
 delivers the messages.
 
@@ -21,10 +21,11 @@ Articles with no labels assigned are not sent, so at least one label should be a
 
 ## Installation
 
-Copy (or clone) this directory into your TT-RSS `plugins.local` folder:
+Checkout the directory into your plugins folder like this (from tt-RSS root directory):
 
 ```
-plugins.local/af_telegram_alerts/init.php
+$ cd /var/www/ttrss
+$ git clone https://github.com/rusak47/ttrss_telegram-alerts.git plugins.local/af_telegram_alerts
 ```
 
 Then enable it in **Preferences → Plugins** under user plugins.
