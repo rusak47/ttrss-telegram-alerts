@@ -89,9 +89,16 @@ The plugin POSTs JSON with `Content-Type: application/json`:
 {
   "event": "labels_sync",
   "owner_uid": 1,
-  "available_labels": ["news", "tech"]
+  "available_labels": [
+    "{'id': 1, 'caption': 'news', 'fg_color': '', 'bg_color': ''}",
+    "{'id': 2, 'caption': 'tech', 'fg_color': '#ff0000', 'bg_color': '#00ff00'}"
+  ]
 }
 ```
+
+Each `available_labels` entry is a formatted string with `id`, `caption`,
+`fg_color`, and `bg_color` fields. `Labels::get_all()` returns the DB
+format directly.
 
 ## Behaviour details
 
