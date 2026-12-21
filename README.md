@@ -17,7 +17,7 @@ delivers the messages.
    labels) to the bridge.
 4. A filter with a **delete** action suppresses the notification entirely.
 
-Articles with no labels assigned are not sent.
+Articles with no labels assigned are not sent, so at least one label should be assigned before article reaches plugin.
 
 ## Installation
 
