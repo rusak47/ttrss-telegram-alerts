@@ -7,10 +7,6 @@ rules to an external Telegram bridge service over HTTP. The plugin does not
 talk to Telegram directly; it POSTs JSON events to a bridge endpoint which
 delivers the messages.
 
-- Author: rusak47
-- Version: 0.1
-- API version: 2
-
 ## How it works
 
 1. Create a TT-RSS filter that matches the articles you care about.
