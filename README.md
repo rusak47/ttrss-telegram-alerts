@@ -1,0 +1,122 @@
+# af_telegram_alerts
+
+Telegram notification bridge plugin for Tiny Tiny RSS.
+
+Forwards matched articles (and one-time label catalogs) from TT-RSS filter
+rules to an external Telegram bridge service over HTTP. The plugin does not
+talk to Telegram directly; it POSTs JSON events to a bridge endpoint which
+delivers the messages.
+
+- Author: rusak47
+- Version: 0.1
+- API version: 2
+
+## How it works
+
+1. Create a TT-RSS filter that matches the articles you care about.
+2. Give that filter a **plugin action** `Af_Telegram_Alerts:probe` and/or
+   assign **labels** with the same filter.
+3. When any filter matches, the plugin collects the assigned labels and sends
+   an `article_labels_matched` event (title, description, link, images,
+   labels) to the bridge.
+4. A filter with a **delete** action suppresses the notification entirely.
+
+Articles with no labels assigned are not sent.
+
+## Installation
+
+Copy (or clone) this directory into your TT-RSS `plugins.local` folder:
+
+```
+plugins.local/af_telegram_alerts/init.php
+```
+
+Then enable it in **Preferences → Plugins** under user plugins.
+
+## Settings
+
+Configure in **Preferences → Telegram Alerts** tab:
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| Bridge endpoint URL | `http://telegram-alerts:8080/events` | HTTP(S) URL of the bridge service that accepts JSON events. Expects `202 Accepted` on success. |
+| Token file path | `/run/secrets/telegram-alerts-token` | Path to a file containing the bearer token sent as `Authorization: Bearer <token>`. File must be readable by the TT-RSS process. |
+| Sync all labels once | unchecked | One-time: on save, sends a `labels_sync` event with your full label list so the bridge can populate its catalog. The checkbox auto-unchecks after sending. |
+
+Defaults can also be overridden per-environment (used when the stored setting
+is empty):
+
+- `TG_ALERTS_ENDPOINT` — bridge endpoint URL
+- `TG_ALERTS_TOKEN_FILE` — token file path
+
+## Basic configuration
+
+1. Open **Preferences → Telegram Alerts**.
+2. Set **Bridge endpoint URL** if your bridge is not at the default
+   `http://telegram-alerts:8080/events` (e.g. a Docker Compose service name
+   or an external host).
+3. Set **Token file path** if your token is not at the default
+   `/run/secrets/telegram-alerts-token`.
+4. Optionally tick **Sync all labels once** and hit **Save** to seed the
+   bridge with your label catalog.
+5. In **Filters**, create rules that assign labels (and/or the plugin action
+   `probe` from `Af_Telegram_Alerts`) to matching articles. Labelled articles
+   are delivered to the bridge.
+
+## Event payloads
+
+The plugin POSTs JSON with `Content-Type: application/json`:
+
+`article_labels_matched` (per matched article):
+
+```json
+{
+  "event": "article_labels_matched",
+  "feed_id": 12,
+  "owner_uid": 1,
+  "article": {
+    "guid": "...",
+    "guid_hashed": "...",
+    "title": "...",
+    "description": "...",
+    "link": "...",
+    "timestamp": "...",
+    "imgs": ["https://example.com/full-res.jpg"]
+  },
+  "labels": ["news", "tech"]
+}
+```
+
+`labels_sync` (one-time, sent from the settings form):
+
+```json
+{
+  "event": "labels_sync",
+  "owner_uid": 1,
+  "available_labels": ["news", "tech"]
+}
+```
+
+## Behaviour details
+
+- **Circuit breaker:** if the bridge fails (non-202 or connection error),
+  further sends are skipped for 60 seconds to avoid hammering a dead
+  endpoint. Every skip is logged with the remaining down time; a successful
+  send resets it.
+- **Timeouts:** connect timeout 3 s, request timeout 5 s.
+- **Description:** HTML is stripped; block boundaries become line breaks,
+  table cells become spaces. Capped at 500 characters (499 + ellipsis).
+- **Images:** `<img>` thumbnails are replaced by full-resolution URLs when
+  the thumbnail is wrapped in an `<a href>` pointing at a `.jpg/.png/.webp/
+  .gif/.bmp`. Deduplicated, order preserved.
+- **Title dedup:** if the title already appears in the description
+  (case-insensitive, whitespace-insensitive), it is not repeated in the
+  event.
+- **Logging:** all plugin logs go to PHP `error_log` with a prepended
+  `[MM-DD HH:MM:SS]` timestamp and a `[TG_*]` tag (see `init.php`).
+
+## Test action
+
+The filter action **"Log article payload (test)"** (`Af_Telegram_Alerts:probe`)
+only logs the matched article payload to the PHP error log. Use it to verify
+filters fire without sending anything to the bridge.
