@@ -14,7 +14,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $host->add_filter_action(
             $this,
             "probe",
-            "Log article payload (test)"
+            "Route to Telegram bridge"
         );
 
         // Broadcast to all plugins listening to it whenever any filter matches an article
