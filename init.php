@@ -79,6 +79,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $host->set($this, "token_file", $_POST["token_file"] ?? "");
         $host->set($this, "sync_labels", $_POST["sync_labels"] ?? "0");
         $host->set($this, "debug", $_POST["debug"] ?? "0");
+        $host->set($this, "notify_label", html_entity_decode($_POST["notify_label"] ?? "", ENT_QUOTES));
 
         $this->resolveConfig();
 
@@ -138,6 +139,20 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $endpoint = $this->endpoint;
         $token_file = $this->token_file;
 
+        $owner_uid = (int)($_SESSION["uid"] ?? 0);
+        $rawLabels = [];
+        if ($owner_uid > 0 && class_exists("Labels")) {
+            $rawLabels = Labels::get_all($owner_uid) ?: [];
+        }
+        // Normalize to array of ['caption' => ...] (TT-RSS Labels::get_all returns flat strings or rows)
+        $labels = array_map(function ($l) {
+            if (is_array($l)) {
+                return ['caption' => $l['caption'] ?? $l['name'] ?? (string)$l];
+            }
+            return ['caption' => (string)$l];
+        }, $rawLabels);
+        $notify_label = $host->get($this, "notify_label") ?? "";
+
         ?>
         <form dojoType="dijit.form.Form" style="max-width: 500px;">
             <input dojoType="dijit.form.TextBox" style="display:none" name="op" value="Af_Telegram_Alerts"/>
@@ -167,6 +182,22 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
                     value="1"
                     <?php if ($sync_labels === "1"): ?>checked<?php endif; ?>/>
                 <label style="display: inline; margin-left: 5px;"><?= __("Send full label list as seed event (one-time).") ?></label>
+            </div>
+
+            <header><?= __("Notify label:") ?></header>
+            <div style="margin-bottom: 15px;">
+                <select dojoType="dijit.form.Select" name="notify_label" style="width: 100%;">
+                    <option value=""<?php if ($notify_label === ""): ?> selected<?php endif; ?>><?= __("None selected") ?></option>
+                    <?php foreach ($labels as $label): ?>
+                        <?php $caption = (string)($label["caption"] ?? ""); ?>
+                        <?php if ($caption !== ""): ?>
+                            <option value="<?= htmlspecialchars($caption) ?>"<?php if ($caption === $notify_label): ?> selected<?php endif; ?>><?= htmlspecialchars($caption) ?></option>
+                        <?php endif; ?>
+                    <?php endforeach; ?>
+                </select>
+                <?php if (empty($labels)): ?>
+                    <div style="font-size: 11px; color: gray;"><?= __("No labels available for this user.") ?></div>
+                <?php endif; ?>
             </div>
 
             <header><?= __("Debug logging:") ?></header>
