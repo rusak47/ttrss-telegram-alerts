@@ -7,9 +7,24 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
     private ?int $bridge_down_until = null;
     /** @var PluginHost */
     private $host;
+    private string $endpoint;
+    private string $token_file;
+    private bool $debug_enabled = false;
+
+    function about() {
+        return [
+            0.1, //version
+            "Telegram notification bridge", //description
+            "rusak47" // author
+        ];
+    }
+
+    function api_version() { return 2; }
 
     function init($host) {
         $this->host = $host;
+
+        $this->resolveConfig();
 
         $host->add_filter_action(
             $this,
@@ -63,6 +78,9 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $host->set($this, "endpoint", $_POST["endpoint"] ?? "");
         $host->set($this, "token_file", $_POST["token_file"] ?? "");
         $host->set($this, "sync_labels", $_POST["sync_labels"] ?? "0");
+        $host->set($this, "debug", $_POST["debug"] ?? "0");
+
+        $this->resolveConfig();
 
         /**
          * One-time label seed: when sync_labels flag is set, sends all available
@@ -98,21 +116,27 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         return false;
     }
 
-    function about() {
-        return [
-            0.1, //version
-            "Telegram notification bridge", //description
-            "rusak47" // author
-        ];
+    // Resolve plugin configuration from host settings, env vars, or defaults.
+    // Auto updated on save event
+    private function resolveConfig(): void {
+        $host = $this->host ?: PluginHost::getInstance();
+        $this->endpoint = $host->get($this, "endpoint")
+            ?: getenv("TG_ALERTS_ENDPOINT")
+            ?: self::DEFAULT_ENDPOINT;
+        $this->token_file = $host->get($this, "token_file")
+            ?: getenv("TG_ALERTS_TOKEN_FILE")
+            ?: self::DEFAULT_TOKEN_FILE;
+        $this->debug_enabled = $host->get($this, "debug") === "1";
     }
-
-    function api_version() { return 2; }
 
     function index(): void {
         $host = $this->host ?: PluginHost::getInstance();
-        $endpoint = $host->get($this, "endpoint") ?: self::DEFAULT_ENDPOINT;
-        $token_file = $host->get($this, "token_file") ?: self::DEFAULT_TOKEN_FILE;
         $sync_labels = $host->get($this, "sync_labels") ?: "0";
+
+        $this->resolveConfig(); //NB: may be called before init
+        $debug = $this->debug_enabled ? "1" : "0";
+        $endpoint = $this->endpoint;
+        $token_file = $this->token_file;
 
         ?>
         <form dojoType="dijit.form.Form" style="max-width: 500px;">
@@ -145,6 +169,15 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
                 <label style="display: inline; margin-left: 5px;"><?= __("Send full label list as seed event (one-time).") ?></label>
             </div>
 
+            <header><?= __("Debug logging:") ?></header>
+            <div style="margin-bottom: 15px;">
+                <input dojoType="dijit.form.CheckBox"
+                    name="debug"
+                    value="1"
+                    <?php if ($debug === "1"): ?>checked<?php endif; ?>/>
+                <label style="display: inline; margin-left: 5px;"><?= __("Enable verbose debug logs (article payloads, matched filters, event JSON).") ?></label>
+            </div>
+
             <?= \Controls\submit_tag(__("Save")) ?>
 
             <script type="dojo/method" event="onSubmit" args="evt">
@@ -162,22 +195,8 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         <?php
     }
 
-    // Called directly by RSSUtils, not via PluginHost hook mechanism.
-    // Only runs when a filter action has type:"plugin" AND
-    // param:"Af_Telegram_Alerts:probe" — i.e., an explicit invocation.
-    // But have a limited information regarding matching filters and corresponding actions
-    function hook_article_filter_action($article, $action) {
-        $this->_error_log(
-            "[TG_ACTION_INVOKED] " .
-            json_encode([
-                "action" => $action,
-                "guid" => $article["guid"] ?? null,
-                "title" => $article["title"] ?? null,
-                "feed" => $article["feed"] ?? null
-            ], JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR)
-        );
-
-        return $article;
+    private function is_debug_enabled(): bool {
+        return $this->debug_enabled;
     }
 
     private function make_description($content) {
@@ -265,7 +284,16 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         return $imgs ? array_keys($imgs) : [];
     }
 
+    // Called directly by RSSUtils, not via PluginHost hook mechanism.
+    // Runs when a filter action has type:"plugin" AND param:"Af_Telegram_Alerts:probe".
+    // Have a limited information regarding matching filters and corresponding actions.
+    // Dummy method used to keep filter setting and limit hook_filter_triggered articles
+    function hook_article_filter_action($article, $action) {
+        return $article;
+    }
+
     // Is fired by any matching filter (Global broadcast)
+    // So articles are filtered out by filter assigned for hook_article_filter_action
     function hook_filter_triggered(
         $feed_id,
         $owner_uid,
@@ -286,7 +314,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         foreach ($article_filter_actions as $action) {
             // Suppress notifications if any matched filter requests deletion.
             if (($action["type"] ?? "") === "filter") {
-                $this->_error_log("[TG_NOTIFY_SKIPPED] Delete action detected. Feed ID: " . $feed_id);
+                $this->_debug_log("[TG_NOTIFY_SKIPPED] Delete action detected. Feed ID: " . $feed_id);
                 return;
 
             } elseif (($action["type"] ?? "") !== "label") {
@@ -300,14 +328,14 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             }
         }
 
-        $this->_error_log(
+        $this->_debug_log(
             "[TG_FILTER_ACTIONS] " .
             json_encode(
                 $article_filter_actions,
                 JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR
             )
         );
-        $this->_error_log(
+        $this->_debug_log(
             "[TG_MATCHED_FILTERS] " .
             json_encode(
                 $matched_filters,
@@ -315,12 +343,12 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             )
         );
 
-        // No label assignment means no notification event.
+        // No label assignment means no notification event (subscribing not possible).
         if (empty($labels)) {
             $this->_error_log("[TG_NOTIFY_NO_LBLS] skip entry with no labels");
             return;
         }
-        $this->_error_log("[TG_NOTIFY_CONTENT] " . $article["content"]);
+        $this->_debug_log("[TG_NOTIFY_CONTENT] " . $article["content"]);
 
         // Case-insensitive comparison, including Latvian and Cyrillic text.
         $normalized_content = $this->make_description($article["content"] ?? "");
@@ -356,7 +384,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             "labels" => array_values($labels)
         ];
 
-        $this->_error_log(
+        $this->_debug_log(
             "[TG_NOTIFY_EVENT] " .
             json_encode(
                 $event,
@@ -372,6 +400,13 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         error_log("[" . date("m-d H:i:s") . "] " . $message);
     }
 
+    // Debug-only logger: writes only when debug setting is enabled.
+    private function _debug_log(string $message): void {
+        if ($this->is_debug_enabled()) {
+            $this->_error_log($message);
+        }
+    }
+
     private function send_event($event) {
         if ($this->bridge_down_until !== null && time() < $this->bridge_down_until) {
             $remaining = $this->bridge_down_until - time();
@@ -384,13 +419,9 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             return false;
         }
 
-        $host = $this->host ?: PluginHost::getInstance();
-        $endpoint = $host->get($this, "endpoint")
-            ?: getenv("TG_ALERTS_ENDPOINT")
-            ?: self::DEFAULT_ENDPOINT;
-        $token_file = $host->get($this, "token_file")
-            ?: getenv("TG_ALERTS_TOKEN_FILE")
-            ?: self::DEFAULT_TOKEN_FILE;
+        //$this->resolveConfig(); //may it be called before init?
+        $endpoint = $this->endpoint;
+        $token_file = $this->token_file;
 
         if (!is_readable($token_file)) {
             $this->_error_log("[TG_DELIVERY] Token file is not readable.");

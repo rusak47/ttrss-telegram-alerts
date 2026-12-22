@@ -39,9 +39,9 @@ Configure in **Preferences → Telegram Alerts** tab:
 | Bridge endpoint URL | `http://telegram-alerts:8080/events` | HTTP(S) URL of the bridge service that accepts JSON events. Expects `202 Accepted` on success. |
 | Token file path | `/run/secrets/telegram-alerts-token` | Path to a file containing the bearer token sent as `Authorization: Bearer <token>`. File must be readable by the TT-RSS process. |
 | Sync all labels once | unchecked | One-time: on save, sends a `labels_sync` event with your full label list so the bridge can populate its catalog. The checkbox auto-unchecks after sending. |
+| Debug logging | unchecked | Enable verbose debug logs (article metadata dumps, matched filter lists, full event JSON). Off by default to keep logs quiet. |
 
-Defaults can also be overridden per-environment (used when the stored setting
-is empty):
+Environment variables (used when the stored setting is empty):
 
 - `TG_ALERTS_ENDPOINT` — bridge endpoint URL
 - `TG_ALERTS_TOKEN_FILE` — token file path
