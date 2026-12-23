@@ -36,16 +36,15 @@ Configure in **Preferences → Telegram Alerts** tab:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| Bridge endpoint URL | `http://telegram-alerts:8080/events` | HTTP(S) URL of the bridge service that accepts JSON events. Expects `202 Accepted` on success. When set via `TG_ALERTS_ENDPOINT`, the field is hidden; administrators see a note that it comes from the env var. |
-| Bridge token | _(empty)_ | Bearer token sent as `Authorization: Bearer <token>`. Entered directly in the settings form; no default. When set via `TG_ALERTS_TOKEN`, the token is taken from the environment and the token field is hidden; administrators see a note that it comes from the env var. Leave blank to send without an Authorization header. |
+| Bridge endpoint URL | `http://telegram-alerts:8080/events` | HTTP(S) URL of the bridge service that accepts JSON events. Expects `202 Accepted` on success. When set via `TG_ALERTS_ENDPOINT`, the field and label are hidden from non-admins; administrators see the endpoint URL and a note that it comes from the env var. |
+| Bridge token | _(empty)_ | Bearer token sent as `Authorization: Bearer <token>`. Entered directly in the settings form; no default. When set via `TG_ALERTS_TOKEN`, the token field and label are hidden from non-admins; administrators see a "Set via TG_ALERTS_TOKEN" notice with the value never shown. Leave blank to send without an Authorization header. |
 | Sync all labels once | unchecked | One-time: on save, sends a `labels_sync` event with your full label list so the bridge can populate its catalog. The checkbox auto-unchecks after sending. |
-| Debug logging | unchecked | Enable verbose debug logs (article metadata dumps, matched filter lists, full event JSON). Off by default to keep logs quiet. Admin-only. |
 
-Environment variables (when set, the corresponding field is hidden and `save()` won't overwrite it):
-The "Set via ..." note shown for these fields, and the Debug logging checkbox, are only rendered for administrators (`access_level >= 10`). Non-admins see neither.
+Environment variables (when set, the corresponding field and label are hidden from non-admins and `save()` won't overwrite them; administrators still see the endpoint value and/or the "Set via ..." notice):
 
-- `TG_ALERTS_ENDPOINT` — bridge endpoint URL (endpoint field hidden)
-- `TG_ALERTS_TOKEN` — bridge token (token field hidden)
+- `TG_ALERTS_ENDPOINT` — bridge endpoint URL (admins see the value; non-admins see nothing)
+- `TG_ALERTS_TOKEN` — bridge token (admins see only a notice, never the value; non-admins see nothing)
+- `TG_ALERTS_DEBUG` — enable verbose debug logs (article metadata dumps, matched filter lists, full event JSON). Not exposed in the UI; enable via this env var only.
 
 ## Basic configuration
 
@@ -64,7 +63,14 @@ The "Set via ..." note shown for these fields, and the Debug logging checkbox, a
 Enter your Telegram bot token directly in **Bridge token** field in the
 settings tab. The token is stored per-user and sent as `Authorization: Bearer <token>`
 with every event POST. No file path is required, and users never need to
-write tokens to the filesystem.
+write tokens to the filesystem. When `TG_ALERTS_TOKEN` is set, the token comes
+from the environment and is never shown in the UI (admins see only a notice).
+
+## Debug logging
+
+Enable verbose logs via the `TG_ALERTS_DEBUG` environment variable (accepts
+`1/true/yes/on` to enable). There is no UI checkbox — debug output is intended
+for server administrators only.
 
 ## Event payloads
 

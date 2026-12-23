@@ -274,33 +274,57 @@ ob_end_clean();
 assert($host->get($tg, "endpoint") === "user-typed-endpoint", "save_persists_endpoint_without_env");
 echo "PASS endpoint_env_var_behavior\n";
 
-// Env-var hint and Debug checkbox are admin-only
+// Env-var hint and token field are admin-only; endpoint value shown to admins
 putenv("TG_ALERTS_TOKEN=env-secret-token");
 putenv("TG_ALERTS_ENDPOINT=http://env-bridge:9999/events");
 $_SESSION["access_level"] = 0; // non-admin
 ob_start();
 $indexRef->invoke($tg);
 $html = ob_get_clean();
+assert(strpos($html, 'Bridge token:') === false, "token_header_hidden_for_non_admin");
 assert(strpos($html, 'Set via TG_ALERTS_TOKEN') === false, "token_hint_hidden_for_non_admin");
-assert(strpos($html, 'Set via TG_ALERTS_ENDPOINT') === false, "endpoint_hint_hidden_for_non_admin");
-assert(strpos($html, 'name="debug"') === false, "debug_hidden_for_non_admin");
+assert(strpos($html, 'Bridge endpoint URL:') === false, "endpoint_header_hidden_for_non_admin");
 assert(strpos($html, 'name="token"') === false, "token_field_hidden_for_non_admin");
 assert(strpos($html, 'name="endpoint"') === false, "endpoint_field_hidden_for_non_admin");
 
-// admin sees the hints and debug checkbox
+// admin sees the endpoint value and token hint
 $_SESSION["access_level"] = UserHelper::ACCESS_LEVEL_ADMIN;
 ob_start();
 $indexRef->invoke($tg);
 $html = ob_get_clean();
+assert(strpos($html, 'Bridge endpoint URL:') !== false, "endpoint_header_shown_for_admin");
+assert(strpos($html, 'http://env-bridge:9999/events') !== false, "endpoint_value_shown_for_admin");
+assert(strpos($html, 'Bridge token:') !== false, "token_header_shown_for_admin");
 assert(strpos($html, 'Set via TG_ALERTS_TOKEN') !== false, "token_hint_shown_for_admin");
-assert(strpos($html, 'Set via TG_ALERTS_ENDPOINT') !== false, "endpoint_hint_shown_for_admin");
-assert(strpos($html, 'name="debug"') !== false, "debug_shown_for_admin");
 echo "PASS admin_only_visibility\n";
 
 // back to non-admin without env for subsequent clean state
 putenv("TG_ALERTS_TOKEN");
 putenv("TG_ALERTS_ENDPOINT");
 $_SESSION["access_level"] = 0;
+
+$resolveRef = new ReflectionMethod($tg, 'resolveConfig');
+$resolveRef->setAccessible(true);
+
+// TG_ALERTS_DEBUG enables debug without UI checkbox
+putenv("TG_ALERTS_DEBUG=1");
+$idxProp = new ReflectionProperty($tg, 'debug_enabled');
+$idxProp->setAccessible(true);
+$resolveRef->invoke($tg);
+assert($idxProp->getValue($tg) === true, "debug_enabled_via_env_1");
+
+putenv("TG_ALERTS_DEBUG=true");
+$resolveRef->invoke($tg);
+assert($idxProp->getValue($tg) === true, "debug_enabled_via_env_true");
+
+putenv("TG_ALERTS_DEBUG=0");
+$resolveRef->invoke($tg);
+assert($idxProp->getValue($tg) === false, "debug_disabled_via_env_0");
+
+putenv("TG_ALERTS_DEBUG"); // empty/unset
+$resolveRef->invoke($tg);
+assert($idxProp->getValue($tg) === false, "debug_disabled_when_no_env");
+echo "PASS debug_env_var_behavior\n";
 
     echo "ALL_OK\n";
 }

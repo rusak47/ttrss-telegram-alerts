@@ -95,7 +95,6 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             $host->set($this, "token", $_POST["token"] ?? "");
         }
         $host->set($this, "sync_labels", $_POST["sync_labels"] ?? "0");
-        $host->set($this, "debug", $_POST["debug"] ?? "0");
         $host->set($this, "notify_label", html_entity_decode($_POST["notify_label"] ?? "", ENT_QUOTES));
 
         $this->resolveConfig();
@@ -154,7 +153,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         } else {
             $this->token = $host->get($this, "token") ?: "";
         }
-        $this->debug_enabled = $host->get($this, "debug") === "1";
+        $this->debug_enabled = filter_var(getenv("TG_ALERTS_DEBUG"), FILTER_VALIDATE_BOOLEAN);
         $this->notify_label = $host->get($this, "notify_label") ?? "";
         $this->failure_timestamp = $host->get($this, "failure_timestamp") ? (int)$host->get($this, "failure_timestamp") : null;
         $this->recovery_timestamp = $host->get($this, "recovery_timestamp") ? (int)$host->get($this, "recovery_timestamp") : null;
@@ -165,7 +164,6 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $sync_labels = $host->get($this, "sync_labels") ?: "0";
 
         $this->resolveConfig(); //NB: may be called before init
-        $debug = $this->debug_enabled ? "1" : "0";
         $endpoint = $this->endpoint;
         $token = $this->token;
         $is_admin = (int)($_SESSION["access_level"] ?? 0) >= UserHelper::ACCESS_LEVEL_ADMIN;
@@ -190,12 +188,11 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             <input dojoType="dijit.form.TextBox" style="display:none" name="method" value="index"/>
             <input dojoType="dijit.form.TextBox" style="display:none" name="plugin" value="Af_Telegram_Alerts"/>
 
+            <?php if (!$this->endpoint_from_env || $is_admin): ?>
             <header><?= __("Bridge endpoint URL:") ?></header>
             <div style="margin-bottom: 10px;">
                 <?php if ($this->endpoint_from_env): ?>
-                    <?php if ($is_admin): ?>
-                        <p><?= sprintf(__("Set via TG_ALERTS_ENDPOINT environment variable.")) ?></p>
-                    <?php endif; ?>
+                    <p><?= htmlspecialchars($this->endpoint) ?></p>
                 <?php else: ?>
                     <input dojoType="dijit.form.TextBox"
                         name="endpoint"
@@ -203,13 +200,13 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
                         value="<?= htmlspecialchars($endpoint) ?>"/>
                 <?php endif; ?>
             </div>
+        <?php endif; ?>
 
+        <?php if (!$this->token_from_env || $is_admin): ?>
             <header><?= __("Bridge token:") ?></header>
             <div style="margin-bottom: 10px;">
                 <?php if ($this->token_from_env): ?>
-                    <?php if ($is_admin): ?>
-                        <p><?= sprintf(__("Set via TG_ALERTS_TOKEN environment variable.")) ?></p>
-                    <?php endif; ?>
+                    <p><?= __("Set via TG_ALERTS_TOKEN environment variable.") ?></p>
                 <?php else: ?>
                     <input dojoType="dijit.form.TextBox"
                         name="token"
@@ -217,6 +214,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
                         value="<?= htmlspecialchars($token) ?>"/>
                 <?php endif; ?>
             </div>
+        <?php endif; ?>
 
             <header><?= __("Sync all labels once:") ?></header>
             <div style="margin-bottom: 15px;">
@@ -254,17 +252,6 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
                     onclick="Notify.progress('Resending unread articles...', true); xhr.post('backend.php', {op: 'Af_Telegram_Alerts', plugin: 'Af_Telegram_Alerts', method: 'save', resend: '1'}, function(reply) { Notify.info(reply.message || reply); });">
                     <?= __("Resend unread articles") ?>
                 </button>
-            </div>
-        <?php endif; ?>
-
-            <?php if ($is_admin): ?>
-            <header><?= __("Debug logging:") ?></header>
-            <div style="margin-bottom: 15px;">
-                <input dojoType="dijit.form.CheckBox"
-                    name="debug"
-                    value="1"
-                    <?php if ($debug === "1"): ?>checked<?php endif; ?>/>
-                <label style="display: inline; margin-left: 5px;"><?= __("Enable verbose debug logs (article payloads, matched filters, event JSON).") ?></label>
             </div>
         <?php endif; ?>
 
