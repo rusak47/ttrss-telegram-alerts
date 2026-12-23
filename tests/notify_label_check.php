@@ -33,6 +33,10 @@ class Labels {
     }
 }
 
+class UserHelper {
+    const ACCESS_LEVEL_ADMIN = 10;
+}
+
 class FakeHost {
     public $storage = [];
     function add_filter_action($p, $name, $desc) {}
@@ -269,6 +273,34 @@ $saveRef->invoke($tg);
 ob_end_clean();
 assert($host->get($tg, "endpoint") === "user-typed-endpoint", "save_persists_endpoint_without_env");
 echo "PASS endpoint_env_var_behavior\n";
+
+// Env-var hint and Debug checkbox are admin-only
+putenv("TG_ALERTS_TOKEN=env-secret-token");
+putenv("TG_ALERTS_ENDPOINT=http://env-bridge:9999/events");
+$_SESSION["access_level"] = 0; // non-admin
+ob_start();
+$indexRef->invoke($tg);
+$html = ob_get_clean();
+assert(strpos($html, 'Set via TG_ALERTS_TOKEN') === false, "token_hint_hidden_for_non_admin");
+assert(strpos($html, 'Set via TG_ALERTS_ENDPOINT') === false, "endpoint_hint_hidden_for_non_admin");
+assert(strpos($html, 'name="debug"') === false, "debug_hidden_for_non_admin");
+assert(strpos($html, 'name="token"') === false, "token_field_hidden_for_non_admin");
+assert(strpos($html, 'name="endpoint"') === false, "endpoint_field_hidden_for_non_admin");
+
+// admin sees the hints and debug checkbox
+$_SESSION["access_level"] = UserHelper::ACCESS_LEVEL_ADMIN;
+ob_start();
+$indexRef->invoke($tg);
+$html = ob_get_clean();
+assert(strpos($html, 'Set via TG_ALERTS_TOKEN') !== false, "token_hint_shown_for_admin");
+assert(strpos($html, 'Set via TG_ALERTS_ENDPOINT') !== false, "endpoint_hint_shown_for_admin");
+assert(strpos($html, 'name="debug"') !== false, "debug_shown_for_admin");
+echo "PASS admin_only_visibility\n";
+
+// back to non-admin without env for subsequent clean state
+putenv("TG_ALERTS_TOKEN");
+putenv("TG_ALERTS_ENDPOINT");
+$_SESSION["access_level"] = 0;
 
     echo "ALL_OK\n";
 }

@@ -36,12 +36,13 @@ Configure in **Preferences → Telegram Alerts** tab:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| Bridge endpoint URL | `http://telegram-alerts:8080/events` | HTTP(S) URL of the bridge service that accepts JSON events. Expects `202 Accepted` on success. |
-| Bridge token | _(empty)_ | Bearer token sent as `Authorization: Bearer <token>`. Entered directly in the settings form; no default. When set via `TG_ALERTS_TOKEN`, the token is taken from the environment and the token field is hidden. Leave blank to send without an Authorization header. |
+| Bridge endpoint URL | `http://telegram-alerts:8080/events` | HTTP(S) URL of the bridge service that accepts JSON events. Expects `202 Accepted` on success. When set via `TG_ALERTS_ENDPOINT`, the field is hidden; administrators see a note that it comes from the env var. |
+| Bridge token | _(empty)_ | Bearer token sent as `Authorization: Bearer <token>`. Entered directly in the settings form; no default. When set via `TG_ALERTS_TOKEN`, the token is taken from the environment and the token field is hidden; administrators see a note that it comes from the env var. Leave blank to send without an Authorization header. |
 | Sync all labels once | unchecked | One-time: on save, sends a `labels_sync` event with your full label list so the bridge can populate its catalog. The checkbox auto-unchecks after sending. |
-| Debug logging | unchecked | Enable verbose debug logs (article metadata dumps, matched filter lists, full event JSON). Off by default to keep logs quiet. |
+| Debug logging | unchecked | Enable verbose debug logs (article metadata dumps, matched filter lists, full event JSON). Off by default to keep logs quiet. Admin-only. |
 
 Environment variables (when set, the corresponding field is hidden and `save()` won't overwrite it):
+The "Set via ..." note shown for these fields, and the Debug logging checkbox, are only rendered for administrators (`access_level >= 10`). Non-admins see neither.
 
 - `TG_ALERTS_ENDPOINT` — bridge endpoint URL (endpoint field hidden)
 - `TG_ALERTS_TOKEN` — bridge token (token field hidden)

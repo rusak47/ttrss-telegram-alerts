@@ -168,6 +168,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $debug = $this->debug_enabled ? "1" : "0";
         $endpoint = $this->endpoint;
         $token = $this->token;
+        $is_admin = (int)($_SESSION["access_level"] ?? 0) >= UserHelper::ACCESS_LEVEL_ADMIN;
 
         $owner_uid = (int)($_SESSION["uid"] ?? 0);
         $rawLabels = [];
@@ -192,7 +193,9 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             <header><?= __("Bridge endpoint URL:") ?></header>
             <div style="margin-bottom: 10px;">
                 <?php if ($this->endpoint_from_env): ?>
-                    <p><?= sprintf(__("Set via TG_ALERTS_ENDPOINT environment variable.")) ?></p>
+                    <?php if ($is_admin): ?>
+                        <p><?= sprintf(__("Set via TG_ALERTS_ENDPOINT environment variable.")) ?></p>
+                    <?php endif; ?>
                 <?php else: ?>
                     <input dojoType="dijit.form.TextBox"
                         name="endpoint"
@@ -204,7 +207,9 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             <header><?= __("Bridge token:") ?></header>
             <div style="margin-bottom: 10px;">
                 <?php if ($this->token_from_env): ?>
-                    <p><?= sprintf(__("Set via TG_ALERTS_TOKEN environment variable.")) ?></p>
+                    <?php if ($is_admin): ?>
+                        <p><?= sprintf(__("Set via TG_ALERTS_TOKEN environment variable.")) ?></p>
+                    <?php endif; ?>
                 <?php else: ?>
                     <input dojoType="dijit.form.TextBox"
                         name="token"
@@ -252,6 +257,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             </div>
         <?php endif; ?>
 
+            <?php if ($is_admin): ?>
             <header><?= __("Debug logging:") ?></header>
             <div style="margin-bottom: 15px;">
                 <input dojoType="dijit.form.CheckBox"
@@ -260,6 +266,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
                     <?php if ($debug === "1"): ?>checked<?php endif; ?>/>
                 <label style="display: inline; margin-left: 5px;"><?= __("Enable verbose debug logs (article payloads, matched filters, event JSON).") ?></label>
             </div>
+        <?php endif; ?>
 
             <?= \Controls\submit_tag(__("Save")) ?>
 
