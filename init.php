@@ -3,12 +3,13 @@
 class Af_Telegram_Alerts extends Plugin implements IHandler {
     private const PLUG_NAME = "Af_Telegram_Alerts";
     private const DEFAULT_ENDPOINT = "http://telegram-alerts:8080/events";
-    private const DEFAULT_TOKEN_FILE = "/run/secrets/telegram-alerts-token";
     private ?int $bridge_down_until = null;
     /** @var PluginHost */
     private $host;
     private string $endpoint;
-    private string $token_file;
+    private string $token;
+    private bool $token_from_env = false;
+    private bool $endpoint_from_env = false;
     private bool $debug_enabled = false;
     private string $notify_label = "";
     private ?int $failure_timestamp = null;
@@ -87,8 +88,12 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             return;
         }
 
-        $host->set($this, "endpoint", $_POST["endpoint"] ?? "");
-        $host->set($this, "token_file", $_POST["token_file"] ?? "");
+        if (!$this->endpoint_from_env) {
+            $host->set($this, "endpoint", $_POST["endpoint"] ?? "");
+        }
+        if (!$this->token_from_env) {
+            $host->set($this, "token", $_POST["token"] ?? "");
+        }
         $host->set($this, "sync_labels", $_POST["sync_labels"] ?? "0");
         $host->set($this, "debug", $_POST["debug"] ?? "0");
         $host->set($this, "notify_label", html_entity_decode($_POST["notify_label"] ?? "", ENT_QUOTES));
@@ -133,12 +138,22 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
     // Auto updated on save event
     private function resolveConfig(): void {
         $host = $this->host ?: PluginHost::getInstance();
-        $this->endpoint = $host->get($this, "endpoint")
-            ?: getenv("TG_ALERTS_ENDPOINT")
-            ?: self::DEFAULT_ENDPOINT;
-        $this->token_file = $host->get($this, "token_file")
-            ?: getenv("TG_ALERTS_TOKEN_FILE")
-            ?: self::DEFAULT_TOKEN_FILE;
+        $this->endpoint_from_env = false;
+        $env_endpoint = getenv("TG_ALERTS_ENDPOINT");
+        if ($env_endpoint !== false && $env_endpoint !== "") {
+            $this->endpoint = $env_endpoint;
+            $this->endpoint_from_env = true;
+        } else {
+            $this->endpoint = $host->get($this, "endpoint") ?: self::DEFAULT_ENDPOINT;
+        }
+        $this->token_from_env = false;
+        $env_token = getenv("TG_ALERTS_TOKEN");
+        if ($env_token !== false && $env_token !== "") {
+            $this->token = $env_token;
+            $this->token_from_env = true;
+        } else {
+            $this->token = $host->get($this, "token") ?: "";
+        }
         $this->debug_enabled = $host->get($this, "debug") === "1";
         $this->notify_label = $host->get($this, "notify_label") ?? "";
         $this->failure_timestamp = $host->get($this, "failure_timestamp") ? (int)$host->get($this, "failure_timestamp") : null;
@@ -152,7 +167,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $this->resolveConfig(); //NB: may be called before init
         $debug = $this->debug_enabled ? "1" : "0";
         $endpoint = $this->endpoint;
-        $token_file = $this->token_file;
+        $token = $this->token;
 
         $owner_uid = (int)($_SESSION["uid"] ?? 0);
         $rawLabels = [];
@@ -176,18 +191,26 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
 
             <header><?= __("Bridge endpoint URL:") ?></header>
             <div style="margin-bottom: 10px;">
-                <input dojoType="dijit.form.TextBox"
-                    name="endpoint"
-                    style="width: 100%;"
-                    value="<?= htmlspecialchars($endpoint) ?>"/>
+                <?php if ($this->endpoint_from_env): ?>
+                    <p><?= sprintf(__("Set via TG_ALERTS_ENDPOINT environment variable.")) ?></p>
+                <?php else: ?>
+                    <input dojoType="dijit.form.TextBox"
+                        name="endpoint"
+                        style="width: 100%;"
+                        value="<?= htmlspecialchars($endpoint) ?>"/>
+                <?php endif; ?>
             </div>
 
-            <header><?= __("Token file path:") ?></header>
+            <header><?= __("Bridge token:") ?></header>
             <div style="margin-bottom: 10px;">
-                <input dojoType="dijit.form.TextBox"
-                    name="token_file"
-                    style="width: 100%;"
-                    value="<?= htmlspecialchars($token_file) ?>"/>
+                <?php if ($this->token_from_env): ?>
+                    <p><?= sprintf(__("Set via TG_ALERTS_TOKEN environment variable.")) ?></p>
+                <?php else: ?>
+                    <input dojoType="dijit.form.TextBox"
+                        name="token"
+                        style="width: 100%;"
+                        value="<?= htmlspecialchars($token) ?>"/>
+                <?php endif; ?>
             </div>
 
             <header><?= __("Sync all labels once:") ?></header>
@@ -495,19 +518,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         }
 
         $endpoint = $this->endpoint;
-        $token_file = $this->token_file;
-
-        if (!is_readable($token_file)) {
-            $this->_error_log("[TG_DELIVERY] Token file is not readable.");
-            return false;
-        }
-
-        $raw = file_get_contents($token_file);
-        if ($raw === false || trim($raw) === "") {
-            $this->_error_log("[TG_DELIVERY] Token file is empty or unreadable.");
-            return false;
-        }
-        $token = trim($raw);
+        $token = $this->token;
 
         $payload = json_encode($event, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
         if ($payload === false) {

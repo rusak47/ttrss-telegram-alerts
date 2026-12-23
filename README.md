@@ -37,14 +37,14 @@ Configure in **Preferences → Telegram Alerts** tab:
 | Setting | Default | Description |
 |---------|---------|-------------|
 | Bridge endpoint URL | `http://telegram-alerts:8080/events` | HTTP(S) URL of the bridge service that accepts JSON events. Expects `202 Accepted` on success. |
-| Token file path | `/run/secrets/telegram-alerts-token` | Path to a file containing the bearer token sent as `Authorization: Bearer <token>`. File must be readable by the TT-RSS process. |
+| Bridge token | _(empty)_ | Bearer token sent as `Authorization: Bearer <token>`. Entered directly in the settings form; no default. When set via `TG_ALERTS_TOKEN`, the token is taken from the environment and the token field is hidden. Leave blank to send without an Authorization header. |
 | Sync all labels once | unchecked | One-time: on save, sends a `labels_sync` event with your full label list so the bridge can populate its catalog. The checkbox auto-unchecks after sending. |
 | Debug logging | unchecked | Enable verbose debug logs (article metadata dumps, matched filter lists, full event JSON). Off by default to keep logs quiet. |
 
-Environment variables (used when the stored setting is empty):
+Environment variables (when set, the corresponding field is hidden and `save()` won't overwrite it):
 
-- `TG_ALERTS_ENDPOINT` — bridge endpoint URL
-- `TG_ALERTS_TOKEN_FILE` — token file path
+- `TG_ALERTS_ENDPOINT` — bridge endpoint URL (endpoint field hidden)
+- `TG_ALERTS_TOKEN` — bridge token (token field hidden)
 
 ## Basic configuration
 
@@ -52,13 +52,18 @@ Environment variables (used when the stored setting is empty):
 2. Set **Bridge endpoint URL** if your bridge is not at the default
    `http://telegram-alerts:8080/events` (e.g. a Docker Compose service name
    or an external host).
-3. Set **Token file path** if your token is not at the default
-   `/run/secrets/telegram-alerts-token`.
-4. Optionally tick **Sync all labels once** and hit **Save** to seed the
+3. Optionally tick **Sync all labels once** and hit **Save** to seed the
    bridge with your label catalog.
-5. In **Filters**, create rules that assign labels (and/or the plugin action
-   `probe` from `Af_Telegram_Alerts`) to matching articles. Labelled articles
-   are delivered to the bridge.
+
+   If **Filters** create rules that assign labels to matching articles,
+   labelled articles are delivered to the bridge.
+
+## Token configuration
+
+Enter your Telegram bot token directly in **Bridge token** field in the
+settings tab. The token is stored per-user and sent as `Authorization: Bearer <token>`
+with every event POST. No file path is required, and users never need to
+write tokens to the filesystem.
 
 ## Event payloads
 

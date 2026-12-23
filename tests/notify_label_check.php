@@ -67,6 +67,7 @@ $_SESSION["uid"] = 1;
 $_POST = [
     "endpoint" => "http://test:8080/events",
     "token_file" => "/tmp/token",
+    "token" => "test-token",
     "sync_labels" => "0",
     "debug" => "0",
     "notify_label" => "important",
@@ -196,12 +197,78 @@ assert(strpos($html, 'Resend unread articles') !== false, "resend_button_shown_w
 echo "PASS resend_button_shown_when_failure_timestamp\n";
 
 // index() hides resend button when no failure recorded
-$host->set($tg, "failure_timestamp", null);
+    $host->set($tg, "failure_timestamp", null);
+    ob_start();
+    $indexRef->invoke($tg);
+    $html = ob_get_clean();
+    assert(strpos($html, 'Resend unread articles') === false, "resend_button_hidden_when_no_failure");
+    echo "PASS resend_button_hidden_when_no_failure\n";
+
+// TG_ALERTS_TOKEN env var takes precedence and hides the token field
+putenv("TG_ALERTS_TOKEN=env-secret-token");
 ob_start();
 $indexRef->invoke($tg);
 $html = ob_get_clean();
-assert(strpos($html, 'Resend unread articles') === false, "resend_button_hidden_when_no_failure");
-echo "PASS resend_button_hidden_when_no_failure\n";
+assert(strpos($html, 'Set via TG_ALERTS_TOKEN') !== false, "token_from_env_shows_hint");
+assert(strpos($html, 'name="token"') === false, "token_field_hidden_when_env");
+$tokenProp = new ReflectionProperty($tg, 'token');
+$tokenProp->setAccessible(true);
+assert($tokenProp->getValue($tg) === "env-secret-token", "token_value_from_env");
+
+// save() does not overwrite per-user token when env token is in use
+$host->set($tg, "token", "stale-value");
+$_POST = ["token" => "user-typed-token", "endpoint" => "http://x", "notify_label" => ""];
+ob_start();
+$saveRef->invoke($tg);
+ob_end_clean();
+assert($host->get($tg, "token") === "stale-value", "save_skips_token_when_env");
+
+// without env token, the field renders and save() persists it
+putenv("TG_ALERTS_TOKEN");
+ob_start();
+$indexRef->invoke($tg);
+$html = ob_get_clean();
+assert(strpos($html, 'name="token"') !== false, "token_field_shown_without_env");
+assert(strpos($html, 'Set via TG_ALERTS_TOKEN') === false, "no_env_hint_without_env");
+$_POST = ["token" => "user-typed-token", "endpoint" => "http://x", "notify_label" => ""];
+ob_start();
+$saveRef->invoke($tg);
+ob_end_clean();
+assert($host->get($tg, "token") === "user-typed-token", "save_persists_token_without_env");
+echo "PASS token_env_var_behavior\n";
+
+// TG_ALERTS_ENDPOINT env var hides the endpoint field
+putenv("TG_ALERTS_ENDPOINT=http://env-bridge:9999/events");
+ob_start();
+$indexRef->invoke($tg);
+$html = ob_get_clean();
+assert(strpos($html, 'Set via TG_ALERTS_ENDPOINT') !== false, "endpoint_from_env_shows_hint");
+assert(strpos($html, 'name="endpoint"') === false, "endpoint_field_hidden_when_env");
+$epProp = new ReflectionProperty($tg, 'endpoint');
+$epProp->setAccessible(true);
+assert($epProp->getValue($tg) === "http://env-bridge:9999/events", "endpoint_value_from_env");
+
+// save() does not overwrite per-user endpoint when env endpoint is in use
+$host->set($tg, "endpoint", "stale-value");
+$_POST = ["endpoint" => "user-typed-endpoint", "notify_label" => ""];
+ob_start();
+$saveRef->invoke($tg);
+ob_end_clean();
+assert($host->get($tg, "endpoint") === "stale-value", "save_skips_endpoint_when_env");
+
+// without env endpoint, the field renders and save() persists it
+putenv("TG_ALERTS_ENDPOINT");
+ob_start();
+$indexRef->invoke($tg);
+$html = ob_get_clean();
+assert(strpos($html, 'name="endpoint"') !== false, "endpoint_field_shown_without_env");
+assert(strpos($html, 'Set via TG_ALERTS_ENDPOINT') === false, "no_endpoint_env_hint");
+$_POST = ["endpoint" => "user-typed-endpoint", "notify_label" => ""];
+ob_start();
+$saveRef->invoke($tg);
+ob_end_clean();
+assert($host->get($tg, "endpoint") === "user-typed-endpoint", "save_persists_endpoint_without_env");
+echo "PASS endpoint_env_var_behavior\n";
 
     echo "ALL_OK\n";
 }
