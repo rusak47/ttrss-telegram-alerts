@@ -103,10 +103,21 @@ format directly.
 
 ## Behaviour details
 
-- **Circuit breaker:** if the bridge fails (non-202 or connection error),
-  further sends are skipped for 60 seconds to avoid hammering a dead
-  endpoint. Every skip is logged with the remaining down time; a successful
-  send resets it.
+- **Circuit breaker:** if the bridge fails with a connection error or HTTP ≥ 500,
+  further sends are skipped for 60 seconds to avoid hammering a dead endpoint.
+  Every skip is logged with the remaining down time; a successful send resets it.
+  HTTP 4xx rejections (e.g. 400) are logged but do **not** trip the breaker.
+- **Recovery tracking:** the first failure records `failure_timestamp`; the first
+  success after it records `recovery_timestamp` (both stored per user).
+- **Resend on recovery:** when an outage ends, unread articles that were entered
+  during the failure window and carry the configured notify label are re-sent.
+  The **Resend unread articles** button appears in the Telegram Alerts settings
+  tab whenever an outage is recorded, and `POST backend.php` with
+  `method=save&resend=1` triggers the same action programmatically. The window
+  is bounded by `recovery_timestamp - 60` so the recovery-triggering article
+  itself is excluded. Timestamps are cleared only after a successful resend.
+  Note: the plugin settings are per-user (`notify_label`, outage timestamps),
+  so resend is scoped to the logged-in user's own unread articles.
 - **Timeouts:** connect timeout 3 s, request timeout 5 s.
 - **Description:** HTML is stripped; block boundaries become line breaks,
   table cells become spaces. Capped at 500 characters (499 + ellipsis).

@@ -10,12 +10,15 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
     private string $endpoint;
     private string $token_file;
     private bool $debug_enabled = false;
+    private string $notify_label = "";
+    private ?int $failure_timestamp = null;
+    private ?int $recovery_timestamp = null;
 
     function about() {
         return [
             0.1, //version
             "Telegram notification bridge", //description
-            "rusak47" // author
+            "rusak47", // author
         ];
     }
 
@@ -25,12 +28,6 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $this->host = $host;
 
         $this->resolveConfig();
-
-        $host->add_filter_action(
-            $this,
-            "probe",
-            "Route to Telegram bridge"
-        );
 
         // Broadcast to all plugins listening to it whenever any filter matches an article
         // so it fires even when no filter explicitly invokes plugin
@@ -58,10 +55,18 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         return true;
     }
 
-    function hook_update_task($cli_options) {
-        // Not used: hook_update_task is not invoked by TT-RSS core.
-        // Labels sync is triggered directly from save() instead.
-        return;
+    // PLACEHOLDER for a real automatic resend trigger.
+    // Not registered / never fired: it's a CLI-only concept (HOOK_UPDATE_TASK doesn't
+    // run in the production --daemon-loop updater) and "hook_before_update_resend_task"
+    // isn't a real TT-RSS hook. Kept as a stub so a proper automatic trigger (global config
+    // + per-user outage windows, plus a scheduler/cron that calls handleResend()) can be
+    // wired in later. Current resend path is manual only: UI button + save(resend=1).
+    function hook_before_update_resend_task() {
+        $this->resolveConfig();
+        $this->_error_log("[TG-RESEND] hook_update_task fired: failure=" . ($this->failure_timestamp ?? "null") . " recovery=" . ($this->recovery_timestamp ?? "null"));
+        if ($this->failure_timestamp !== null && $this->recovery_timestamp !== null) {
+            $this->handleResend();
+        }
     }
 
     function hook_prefs_tabs(): void {
@@ -75,6 +80,13 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
     function save() : void {
         header('Content-Type: application/json');
         $host = $this->host ?: PluginHost::getInstance();
+
+        if (($_POST["resend"] ?? "") === "1") {
+            $this->resolveConfig();
+            $this->handleResend();
+            return;
+        }
+
         $host->set($this, "endpoint", $_POST["endpoint"] ?? "");
         $host->set($this, "token_file", $_POST["token_file"] ?? "");
         $host->set($this, "sync_labels", $_POST["sync_labels"] ?? "0");
@@ -128,6 +140,9 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             ?: getenv("TG_ALERTS_TOKEN_FILE")
             ?: self::DEFAULT_TOKEN_FILE;
         $this->debug_enabled = $host->get($this, "debug") === "1";
+        $this->notify_label = $host->get($this, "notify_label") ?? "";
+        $this->failure_timestamp = $host->get($this, "failure_timestamp") ? (int)$host->get($this, "failure_timestamp") : null;
+        $this->recovery_timestamp = $host->get($this, "recovery_timestamp") ? (int)$host->get($this, "recovery_timestamp") : null;
     }
 
     function index(): void {
@@ -151,7 +166,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             }
             return ['caption' => (string)$l];
         }, $rawLabels);
-        $notify_label = $host->get($this, "notify_label") ?? "";
+        $notify_label = $this->notify_label;
 
         ?>
         <form dojoType="dijit.form.Form" style="max-width: 500px;">
@@ -199,6 +214,20 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
                     <div style="font-size: 11px; color: gray;"><?= __("No labels available for this user.") ?></div>
                 <?php endif; ?>
             </div>
+
+        <?php if ($this->failure_timestamp !== null): ?>
+            <header><?= __("Recovery / Resend:") ?></header>
+            <div style="margin-bottom: 15px; background: #f9f9f9; padding: 10px; border: 1px solid #ddd; border-radius: 4px;">
+                <p><?= sprintf(__("Bridge was down since %s"), date("m-d H:i:s", $this->failure_timestamp)) ?></p>
+                <?php if ($this->notify_label === ""): ?>
+                    <p style="color: orange;"><?= __("Warning: No notify label selected. Resend will be skipped.") ?></p>
+                <?php endif; ?>
+                <button type="button" style="margin-top: 8px;"
+                    onclick="Notify.progress('Resending unread articles...', true); xhr.post('backend.php', {op: 'Af_Telegram_Alerts', plugin: 'Af_Telegram_Alerts', method: 'save', resend: '1'}, function(reply) { Notify.info(reply.message || reply); });">
+                    <?= __("Resend unread articles") ?>
+                </button>
+            </div>
+        <?php endif; ?>
 
             <header><?= __("Debug logging:") ?></header>
             <div style="margin-bottom: 15px;">
@@ -315,14 +344,6 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         return $imgs ? array_keys($imgs) : [];
     }
 
-    // Called directly by RSSUtils, not via PluginHost hook mechanism.
-    // Runs when a filter action has type:"plugin" AND param:"Af_Telegram_Alerts:probe".
-    // Have a limited information regarding matching filters and corresponding actions.
-    // Dummy method used to keep filter setting and limit hook_filter_triggered articles
-    function hook_article_filter_action($article, $action) {
-        return $article;
-    }
-
     // Is fired by any matching filter (Global broadcast)
     // So articles are filtered out by filter assigned for hook_article_filter_action
     function hook_filter_triggered(
@@ -333,9 +354,11 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $matched_rules,
         $article_filter_actions
     ) {
-        // Guard: only proceed if a filter explicitly invokes this plugin via
-        // a type:"plugin" action with param containing plugin name.
-        if (!$this->has_plugin_action($article_filter_actions)) {
+        if (empty($this->notify_label)) {
+            $this->_debug_log("[TG_NOTIFY_NO_LABEL] No notify_label selected - recovery/resend will not work for this event.");
+            if (class_exists("Logger")) {
+                Logger::log(E_USER_NOTICE, "TG_DELIVERY: No notify_label selected — set it in plugin settings for recovery resend.");
+            }
             return;
         }
 
@@ -359,6 +382,11 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             }
         }
 
+        // Guard: only proceed if article have a matched label configured for notifications
+        if (empty($labels) || empty($labels[$this->notify_label])){
+            return;
+        }
+
         $this->_debug_log(
             "[TG_FILTER_ACTIONS] " .
             json_encode(
@@ -373,12 +401,21 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
                 JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR
             )
         );
+        
+        $event = $this->build_notify_event($feed_id, $owner_uid, $article, $matched_filters, $matched_rules, $labels);
+        $this->send_event($event);
+    }
 
-        // No label assignment means no notification event (subscribing not possible).
-        if (empty($labels)) {
-            $this->_error_log("[TG_NOTIFY_NO_LBLS] skip entry with no labels");
-            return;
-        }
+    // Shared: builds the notify event payload for an article.
+    // Used by hook_filter_triggered() and by handleResend() for recovery resend.
+    private function build_notify_event(
+        int $feed_id,
+        int $owner_uid,
+        array $article,
+        array $matched_filters = [],
+        array $matched_rules = [],
+        array $labels = []
+    ): array {
         $this->_debug_log("[TG_NOTIFY_CONTENT] " . $article["content"]);
 
         // Case-insensitive comparison, including Latvian and Cyrillic text.
@@ -423,7 +460,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             )
         );
 
-        $this->send_event($event);
+        return $event;
     }
 
     // Timestamped logger: prepends [MM-dd H:i:s] and delegates to native error_log.
@@ -450,7 +487,13 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             return false;
         }
 
-        //$this->resolveConfig(); //may it be called before init?
+        if ($this->notify_label !== "" && isset($event["labels"]) && count($event["labels"]) > 1) { //keep at least 1 label
+            $event["labels"] = array_values(array_filter(
+                $event["labels"],
+                fn($l) => $l !== $this->notify_label
+            ));
+        }
+
         $endpoint = $this->endpoint;
         $token_file = $this->token_file;
 
@@ -492,15 +535,119 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
 
         curl_close($ch);
 
-        if ($response === false || $http_code !== 202) {
+        if ($response === false || $http_code >= 500) {
             $this->_error_log("[TG_DELIVERY] Failed: HTTP " . $http_code . " " . $error . " " . $response);
             $this->bridge_down_until = time() + 60;
+            if ($this->failure_timestamp === null) {
+                $this->failure_timestamp = time();
+                $host = $this->host ?: PluginHost::getInstance();
+                $host->set($this, "failure_timestamp", $this->failure_timestamp);
+            }
+            return false;
+        }
+
+        if ($http_code !== 202) {
+            $this->_error_log("[TG_DELIVERY] Rejected: HTTP " . $http_code . " " . $response);
             return false;
         }
 
         $this->bridge_down_until = null;
+        if ($this->failure_timestamp !== null && $this->recovery_timestamp === null) {
+            $this->recovery_timestamp = time();
+            ($this->host ?: PluginHost::getInstance())->set($this, "recovery_timestamp", $this->recovery_timestamp);
+        }
         $this->_error_log("[TG_DELIVERY] Accepted: " . $response);
         return true;
+    }
+
+    public function handleResend(): void {
+        $host = $this->host ?: PluginHost::getInstance();
+        $owner_uid = (int)($_SESSION["uid"] ?? 0);
+        $is_ui_context = $owner_uid > 0;
+
+        $failure_ts = $this->failure_timestamp;
+        if ($failure_ts === null) {
+            echo json_encode(["success" => false, "message" => "No outage recorded"]);
+            return;
+        }
+
+        $recovery_ts = $this->recovery_timestamp ?? (time() + 3200);
+
+        if ($this->notify_label === "") {
+            $this->_debug_log("[TG_RESEND] No notify_label selected — resend skipped.");
+            if (class_exists("Logger")) {
+                Logger::log(E_USER_NOTICE, "TG_RESEND: No notify_label selected — resend skipped.");
+            }
+            echo json_encode(["success" => true, "message" => "No notify_label selected — resend skipped."]);
+            return;
+        }
+
+        $pdo = $host->get_pdo();
+        $sql = "
+            SELECT e.id, e.guid, e.title, e.content, e.link, e.updated, e.date_entered, ue.owner_uid,
+                   array_agg(l.caption ORDER BY l.caption) as labels
+            FROM ttrss_entries e
+            JOIN ttrss_user_entries ue ON ue.ref_id = e.id 
+            JOIN ttrss_user_labels2 ul ON ul.article_id = e.id
+            JOIN ttrss_labels2 l ON l.id = ul.label_id 
+            WHERE ue.unread = true AND e.date_entered > ? AND e.date_entered < ?
+        " . ($is_ui_context ? " AND ue.owner_uid = ?" : "") . "
+            GROUP BY e.id, e.guid, e.title, e.content, e.link, e.updated, e.date_entered, ue.owner_uid
+            HAVING array_agg(l.caption)::text[] @> ARRAY[?]::text[]
+            ORDER BY e.date_entered ASC
+        ";
+        $sth = $pdo->prepare($sql);
+        $failure_date = date("Y-m-d H:i:s", $failure_ts);
+        $recovery_date = date("Y-m-d H:i:s", $recovery_ts - 60);
+        $params = [$failure_date, $recovery_date];
+        if ($is_ui_context) {
+            $params[] = $owner_uid;
+        }
+        $params[] = $this->notify_label;
+        $sth->execute($params);
+        $articles = $sth->fetchAll(PDO::FETCH_ASSOC);
+
+        $sent = 0;
+        $failed = 0;
+        foreach ($articles as $row) {
+            $row_owner_uid = (int)$row["owner_uid"];
+            $article = [
+                "guid" => $row["guid"],
+                "title" => $row["title"],
+                "content" => $row["content"],
+                "link" => $row["link"],
+                "timestamp" => $row["updated"],
+                "guid_hashed" => null,
+                "owner_uid" => $row_owner_uid,
+            ];
+            $labelsRaw = $row["labels"] ?? "";
+            if (is_string($labelsRaw) && preg_match('/^\{(.*)\}$/', $labelsRaw, $m)) {
+                $labels = $m[1] !== "" ? explode(',', $m[1]) : [];
+            } else {
+                $labels = $labelsRaw ?: [];
+            }
+            $labelsMap = array_combine($labels, $labels);
+            $event = $this->build_notify_event(0, $row_owner_uid, $article, [], [], $labelsMap ?: [$this->notify_label => $this->notify_label]);
+            if ($this->send_event($event)) {
+                $sent++;
+            } else {
+                $failed++;
+            }
+        }
+
+        if ($sent > 0) {
+            $host->set($this, "failure_timestamp", null);
+            $host->set($this, "recovery_timestamp", null);
+            $this->failure_timestamp = null;
+            $this->recovery_timestamp = null;
+        }
+
+        echo json_encode([
+            "success" => $failed === 0,
+            "message" => sprintf("Resent %d article(s), %d failed.", $sent, $failed),
+            "sent" => $sent,
+            "failed" => $failed
+        ]);
     }
 
 }

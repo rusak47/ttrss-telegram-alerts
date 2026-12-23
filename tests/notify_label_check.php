@@ -143,5 +143,65 @@ $html = ob_get_clean();
 assert(strpos($html, 'value="label-1"') !== false, "flat_string_labels_work");
 echo "PASS index_handles_flat_string_labels\n";
 
+// build_notify_event extracts article notification logic
+$article = [
+    "guid" => "test-guid",
+    "title" => "Test Title",
+    "content" => "<p>Test content</p>",
+    "link" => "https://example.com",
+    "timestamp" => 1234567890,
+];
+$notify_label = "test";
+$labels = ["test" => "test", "other" => "other"];
+$buildRef = new ReflectionMethod($tg, 'build_notify_event');
+$buildRef->setAccessible(true);
+$event = $buildRef->invoke($tg, 1, 1, $article, [], [], $labels);
+assert($event["event"] === "article_labels_matched", "build_event_has_event_type");
+assert($event["article"]["guid"] === "test-guid", "build_event_includes_guid");
+assert($event["article"]["title"] === "Test Title", "build_event_includes_title");
+assert(in_array("test", $event["labels"]), "build_event_includes_labels");
+echo "PASS build_notify_event\n";
+
+// handleResend returns no outage message when failure_timestamp is null
+$host->set($tg, "failure_timestamp", null);
+$host->set($tg, "notify_label", "test");
+$_SESSION["uid"] = 1;
+$_POST = ["resend" => "1"];
+ob_start();
+$saveRef->invoke($tg);
+$resp = json_decode(ob_get_clean(), true);
+assert($resp["message"] === "No outage recorded", "resend_handles_no_failure");
+echo "PASS resend_handles_no_failure\n";
+
+// handleResend with empty notify_label logs warning and returns
+$host->set($tg, "failure_timestamp", time() - 3600);
+$host->set($tg, "last_resend_at", null);
+$host->set($tg, "notify_label", "");
+$_POST = ["resend" => "1"];
+ob_start();
+$saveRef->invoke($tg);
+$resp = json_decode(ob_get_clean(), true);
+assert($resp["message"] === "No notify_label selected — resend skipped.", "resend_empty_label_warns");
+echo "PASS resend_empty_label_warns\n";
+
+// index() shows resend button whenever failure_timestamp is set (no "already resent" gating)
+$host->set($tg, "failure_timestamp", time() - 3600);
+$host->set($tg, "last_resend_at", time());
+$host->set($tg, "notify_label", "test");
+Labels::$rows = [["id" => 1, "caption" => "test"]];
+ob_start();
+$indexRef->invoke($tg);
+$html = ob_get_clean();
+assert(strpos($html, 'Resend unread articles') !== false, "resend_button_shown_when_failure_timestamp");
+echo "PASS resend_button_shown_when_failure_timestamp\n";
+
+// index() hides resend button when no failure recorded
+$host->set($tg, "failure_timestamp", null);
+ob_start();
+$indexRef->invoke($tg);
+$html = ob_get_clean();
+assert(strpos($html, 'Resend unread articles') === false, "resend_button_hidden_when_no_failure");
+echo "PASS resend_button_hidden_when_no_failure\n";
+
     echo "ALL_OK\n";
 }
