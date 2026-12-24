@@ -10,6 +10,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
     private string $token;
     private bool $token_from_env = false;
     private bool $endpoint_from_env = false;
+    private bool $is_global_mode = false;
     private bool $debug_enabled = false;
     private string $notify_label = "";
     private ?int $failure_timestamp = null;
@@ -137,26 +138,98 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
     // Auto updated on save event
     private function resolveConfig(): void {
         $host = $this->host ?: PluginHost::getInstance();
-        $this->endpoint_from_env = false;
+
         $env_endpoint = getenv("TG_ALERTS_ENDPOINT");
-        if ($env_endpoint !== false && $env_endpoint !== "") {
+        $this->endpoint_from_env = ($env_endpoint !== false && $env_endpoint !== "");
+        $this->is_global_mode = $this->endpoint_from_env;
+
+        if ($this->endpoint_from_env) {
             $this->endpoint = $env_endpoint;
-            $this->endpoint_from_env = true;
         } else {
             $this->endpoint = $host->get($this, "endpoint") ?: self::DEFAULT_ENDPOINT;
         }
-        $this->token_from_env = false;
+
         $env_token = getenv("TG_ALERTS_TOKEN");
-        if ($env_token !== false && $env_token !== "") {
+        $this->token_from_env = ($env_token !== false && $env_token !== "");
+        if ($this->token_from_env) {
             $this->token = $env_token;
-            $this->token_from_env = true;
         } else {
             $this->token = $host->get($this, "token") ?: "";
         }
+
         $this->debug_enabled = filter_var(getenv("TG_ALERTS_DEBUG"), FILTER_VALIDATE_BOOLEAN);
         $this->notify_label = $host->get($this, "notify_label") ?? "";
-        $this->failure_timestamp = $host->get($this, "failure_timestamp") ? (int)$host->get($this, "failure_timestamp") : null;
-        $this->recovery_timestamp = $host->get($this, "recovery_timestamp") ? (int)$host->get($this, "recovery_timestamp") : null;
+
+        if ($this->is_global_mode) {
+            $this->migrate_to_global_storage($host);
+            $ts = $this->get_global_timestamp($host, "failure_timestamp");
+            $this->failure_timestamp = $ts ? (int)$ts : null;
+            $ts = $this->get_global_timestamp($host, "recovery_timestamp");
+            $this->recovery_timestamp = $ts ? (int)$ts : null;
+        } else {
+            $this->failure_timestamp = $host->get($this, "failure_timestamp") ? (int)$host->get($this, "failure_timestamp") : null;
+            $this->recovery_timestamp = $host->get($this, "recovery_timestamp") ? (int)$host->get($this, "recovery_timestamp") : null;
+        }
+    }
+
+    private function get_global_timestamp($host, string $key): ?string {
+        $pdo = $host->get_pdo();
+        $sth = $pdo->prepare("SELECT content FROM ttrss_plugin_storage WHERE owner_uid = 0 AND name = ?");
+        $sth->execute([self::PLUG_NAME]);
+        $row = $sth->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return null;
+        $data = @unserialize($row["content"]);
+        if (!is_array($data)) return null;
+        return $data[$key] ?? null;
+    }
+
+    private function set_global_timestamp($host, string $key, ?int $value): void {
+        $pdo = $host->get_pdo();
+        $sth = $pdo->prepare("SELECT content FROM ttrss_plugin_storage WHERE owner_uid = 0 AND name = ?");
+        $sth->execute([self::PLUG_NAME]);
+        $row = $sth->fetch(PDO::FETCH_ASSOC);
+        $data = $row ? (@unserialize($row["content"]) ?: []) : [];
+        $data[$key] = $value;
+        $content = serialize($data);
+
+        if ($row) {
+            $sth = $pdo->prepare("UPDATE ttrss_plugin_storage SET content = ? WHERE owner_uid = 0 AND name = ?");
+            $sth->execute([$content, self::PLUG_NAME]);
+        } else {
+            $sth = $pdo->prepare("INSERT INTO ttrss_plugin_storage (owner_uid, name, content) VALUES (0, ?, ?)");
+            $sth->execute([self::PLUG_NAME, $content]);
+        }
+    }
+
+    private function migrate_to_global_storage($host): void {
+        $pdo = $host->get_pdo();
+        // If uid 0 already has this plugin's row, migration already ran
+        $sth = $pdo->prepare("SELECT 1 FROM ttrss_plugin_storage WHERE owner_uid = 0 AND name = ? LIMIT 1");
+        $sth->execute([self::PLUG_NAME]);
+        if ($sth->fetch()) return;
+
+        // Migrate from admin uid 1 (or any user who has timestamps set)
+        $migrate_uid = method_exists($host, "get_owner_uid") ? $host->get_owner_uid() : null;
+        if ($migrate_uid === null || $migrate_uid === 0) {
+            // No user context (CLI); fall back to admin uid 1
+            $migrate_uid = 1;
+        }
+        $sth = $pdo->prepare("SELECT content FROM ttrss_plugin_storage WHERE owner_uid = ? AND name = ?");
+        $sth->execute([$migrate_uid, self::PLUG_NAME]);
+        $row = $sth->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return;
+
+        $data = @unserialize($row["content"]) ?: [];
+        $fts = $data["failure_timestamp"] ?? null;
+        $rts = $data["recovery_timestamp"] ?? null;
+        if ($fts === null && $rts === null) return;
+
+        $this->set_global_timestamp($host, "failure_timestamp", $fts !== null ? (int)$fts : null);
+        if ($rts !== null) $this->set_global_timestamp($host, "recovery_timestamp", (int)$rts);
+
+        // Remove from per-user storage to avoid double-processing
+        $pdo->prepare("DELETE FROM ttrss_plugin_storage WHERE owner_uid = ? AND name = ?")
+            ->execute([$migrate_uid, self::PLUG_NAME]);
     }
 
     function index(): void {
@@ -545,8 +618,13 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             $this->bridge_down_until = time() + 60;
             if ($this->failure_timestamp === null) {
                 $this->failure_timestamp = time();
-                $host = $this->host ?: PluginHost::getInstance();
-                $host->set($this, "failure_timestamp", $this->failure_timestamp);
+                if ($this->is_global_mode) {
+                    $host = $this->host ?: PluginHost::getInstance();
+                    $this->set_global_timestamp($host, "failure_timestamp", $this->failure_timestamp);
+                } else {
+                    $host = $this->host ?: PluginHost::getInstance();
+                    $host->set($this, "failure_timestamp", $this->failure_timestamp);
+                }
             }
             return false;
         }
@@ -559,7 +637,12 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $this->bridge_down_until = null;
         if ($this->failure_timestamp !== null && $this->recovery_timestamp === null) {
             $this->recovery_timestamp = time();
-            ($this->host ?: PluginHost::getInstance())->set($this, "recovery_timestamp", $this->recovery_timestamp);
+            $host = $this->host ?: PluginHost::getInstance();
+            if ($this->is_global_mode) {
+                $this->set_global_timestamp($host, "recovery_timestamp", $this->recovery_timestamp);
+            } else {
+                $host->set($this, "recovery_timestamp", $this->recovery_timestamp);
+            }
         }
         $this->_error_log("[TG_DELIVERY] Accepted: " . $response);
         return true;
@@ -568,7 +651,13 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
     public function handleResend(): void {
         $host = $this->host ?: PluginHost::getInstance();
         $owner_uid = (int)($_SESSION["uid"] ?? 0);
-        $is_ui_context = $owner_uid > 0;
+
+        if ($this->is_global_mode) {
+            $this->failure_timestamp = $this->get_global_timestamp($host, "failure_timestamp")
+                ? (int)$this->get_global_timestamp($host, "failure_timestamp") : null;
+            $this->recovery_timestamp = $this->get_global_timestamp($host, "recovery_timestamp")
+                ? (int)$this->get_global_timestamp($host, "recovery_timestamp") : null;
+        }
 
         $failure_ts = $this->failure_timestamp;
         if ($failure_ts === null) {
@@ -596,7 +685,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             JOIN ttrss_user_labels2 ul ON ul.article_id = e.id
             JOIN ttrss_labels2 l ON l.id = ul.label_id 
             WHERE ue.unread = true AND e.date_entered > ? AND e.date_entered < ?
-        " . ($is_ui_context ? " AND ue.owner_uid = ?" : "") . "
+        " . ($this->is_global_mode ? "" : " AND ue.owner_uid = ?") . "
             GROUP BY e.id, e.guid, e.title, e.content, e.link, e.updated, e.date_entered, ue.owner_uid
             HAVING array_agg(l.caption)::text[] @> ARRAY[?]::text[]
             ORDER BY e.date_entered ASC
@@ -605,7 +694,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $failure_date = date("Y-m-d H:i:s", $failure_ts);
         $recovery_date = date("Y-m-d H:i:s", $recovery_ts - 60);
         $params = [$failure_date, $recovery_date];
-        if ($is_ui_context) {
+        if (!$this->is_global_mode) {
             $params[] = $owner_uid;
         }
         $params[] = $this->notify_label;
@@ -641,10 +730,15 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         }
 
         if ($sent > 0) {
-            $host->set($this, "failure_timestamp", null);
-            $host->set($this, "recovery_timestamp", null);
             $this->failure_timestamp = null;
             $this->recovery_timestamp = null;
+            if ($this->is_global_mode) {
+                $this->set_global_timestamp($host, "failure_timestamp", null);
+                $this->set_global_timestamp($host, "recovery_timestamp", null);
+            } else {
+                $host->set($this, "failure_timestamp", null);
+                $host->set($this, "recovery_timestamp", null);
+            }
         }
 
         echo json_encode([

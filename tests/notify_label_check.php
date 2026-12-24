@@ -10,6 +10,10 @@ namespace {
 
     function __($str) { return $str; }
 
+    // Ensure no stale env state
+    putenv("TG_ALERTS_ENDPOINT");
+    putenv("TG_ALERTS_TOKEN");
+
     // Stub classes
     class Plugin {
     public $pdo;
@@ -39,6 +43,8 @@ class UserHelper {
 
 class FakeHost {
     public $storage = [];
+    public ?FakePdo $pdo = null;
+    public ?int $owner_uid = 1;
     function add_filter_action($p, $name, $desc) {}
     function add_hook($type, $sender, $priority = 50) {}
     function set($sender, $name, $value): void {
@@ -50,6 +56,68 @@ class FakeHost {
         $idx = $sender::class;
         return $this->storage[$idx][$name] ?? $default_value;
     }
+    function get_pdo() {
+        if ($this->pdo === null) throw new RuntimeException("PDO not set in FakeHost");
+        return $this->pdo;
+    }
+    function get_owner_uid(): ?int { return $this->owner_uid; }
+}
+
+// Mock PDO that maps ttrss_plugin_storage rows by (owner_uid, name) so the
+// plugin's global storage helpers work in tests without a real DB.
+class FakePdo {
+    public array $rows = []; // [uid][name] => serialized content
+    public array $execs = [];
+    function __construct(array $rows = []) { $this->rows = $rows; }
+    function prepare(string $sql): FakeStatement { return new FakeStatement($this, $sql); }
+    function queryResult(string $sql, array $params): ?array {
+        // SELECT content FROM ttrss_plugin_storage WHERE owner_uid = 0 AND name = ?
+        if (strpos($sql, "SELECT content FROM ttrss_plugin_storage") !== false) {
+            [$uid, $name] = $params;
+            if (isset($this->rows[$uid][$name])) {
+                return [["content" => $this->rows[$uid][$name]]];
+            }
+            return [];
+        }
+        // SELECT 1 FROM ttrss_plugin_storage WHERE owner_uid = 0 AND name = ? LIMIT 1
+        if (strpos($sql, "SELECT 1 FROM ttrss_plugin_storage") !== false) {
+            [$uid, $name] = $params;
+            return isset($this->rows[$uid][$name]) ? [["1" => 1]] : [];
+        }
+        // UPDATE / INSERT / DELETE: record and mutate
+        $this->execs[] = [$sql, $params];
+        if (strpos($sql, "UPDATE ttrss_plugin_storage") !== false) {
+            [$content, $name] = $params;
+            $this->rows[0][$name] = $content;
+            return null;
+        }
+        if (strpos($sql, "INSERT INTO ttrss_plugin_storage") !== false) {
+            [$name, $content] = $params;
+            $this->rows[0][$name] = $content;
+            return null;
+        }
+        if (strpos($sql, "DELETE FROM ttrss_plugin_storage") !== false) {
+            [$uid, $name] = $params;
+            unset($this->rows[$uid][$name]);
+            return null;
+        }
+        return null;
+    }
+}
+class FakeStatement {
+    public $pdo;
+    public string $sql;
+    public array $params = [];
+    public ?array $result = null;
+    function __construct(FakePdo $pdo, string $sql) { $this->pdo = $pdo; $this->sql = $sql; }
+    function execute(array $params = []): bool {
+        $this->params = $params;
+        $this->result = $this->pdo->queryResult($this->sql, $params);
+        return true;
+    }
+    function fetchAll(int $mode = 0): array { return $this->result ?: []; }
+    function fetch(int $mode = 0): mixed { return $this->result ? ($this->result[0] ?? null) : null; }
+    function rowCount(): int { return $this->result ? count($this->result) : 0; }
 }
 
 require "/var/www/html/tt-rss/plugins.local/af_telegram_alerts/init.php";
@@ -243,6 +311,7 @@ echo "PASS token_env_var_behavior\n";
 
 // TG_ALERTS_ENDPOINT env var hides the endpoint field
 putenv("TG_ALERTS_ENDPOINT=http://env-bridge:9999/events");
+$host->pdo = new FakePdo();
 ob_start();
 $indexRef->invoke($tg);
 $html = ob_get_clean();
@@ -253,6 +322,7 @@ $epProp->setAccessible(true);
 assert($epProp->getValue($tg) === "http://env-bridge:9999/events", "endpoint_value_from_env");
 
 // save() does not overwrite per-user endpoint when env endpoint is in use
+$host->pdo = new FakePdo();
 $host->set($tg, "endpoint", "stale-value");
 $_POST = ["endpoint" => "user-typed-endpoint", "notify_label" => ""];
 ob_start();
@@ -325,6 +395,42 @@ putenv("TG_ALERTS_DEBUG"); // empty/unset
 $resolveRef->invoke($tg);
 assert($idxProp->getValue($tg) === false, "debug_disabled_when_no_env");
 echo "PASS debug_env_var_behavior\n";
+
+// ---- Global mode (TG_ALERTS_ENDPOINT set) ----
+putenv("TG_ALERTS_ENDPOINT=http://global-bridge:8080/events");
+
+$gmProp = new ReflectionProperty($tg, 'is_global_mode');
+$gmProp->setAccessible(true);
+
+// Seed admin uid 1 storage with a failure timestamp, then switch to global mode.
+// Migration should move it to uid 0's plugin_storage row.
+$host->set($tg, "failure_timestamp", 1000000000);
+// Point host at a FakePdo seeded with uid1's per-user row (the source to migrate from)
+$fakePdo = new FakePdo([1 => ["Af_Telegram_Alerts" => serialize(["failure_timestamp" => 1000000000])]]);
+$host->pdo = $fakePdo;
+$resolveRef->invoke($tg);
+assert($gmProp->getValue($tg) === true, "global_mode_detected_from_env");
+
+// Failure timestamp migrated from uid 1 to uid 0 row
+$glob = $fakePdo->rows[0]["Af_Telegram_Alerts"] ? unserialize($fakePdo->rows[0]["Af_Telegram_Alerts"]) : [];
+assert(($glob["failure_timestamp"] ?? null) === 1000000000, "global_mode_migrates_uid1_failure_to_uid0");
+
+// The in-memory property reflects the migrated value
+$ftProp = new ReflectionProperty($tg, 'failure_timestamp');
+$ftProp->setAccessible(true);
+assert($ftProp->getValue($tg) === 1000000000, "global_mode_reads_failure_from_uid0");
+
+// Migration is idempotent: re-running resolveConfig does not double-migrate
+$resolveRef->invoke($tg);
+$glob2 = $fakePdo->rows[0]["Af_Telegram_Alerts"] ? unserialize($fakePdo->rows[0]["Af_Telegram_Alerts"]) : [];
+assert(($glob2["failure_timestamp"] ?? null) === 1000000000, "global_mode_migration_idempotent");
+
+// No env -> back to per-user mode
+putenv("TG_ALERTS_ENDPOINT");
+$resolveRef->invoke($tg);
+assert($gmProp->getValue($tg) === false, "global_mode_off_without_env");
+
+echo "PASS global_mode_storage\n";
 
     echo "ALL_OK\n";
 }
