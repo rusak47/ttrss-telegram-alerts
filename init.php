@@ -161,7 +161,6 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $this->notify_label = $host->get($this, "notify_label") ?? "";
 
         if ($this->is_global_mode) {
-            $this->migrate_to_global_storage($host);
             $ts = $this->get_global_timestamp($host, "failure_timestamp");
             $this->failure_timestamp = $ts ? (int)$ts : null;
             $ts = $this->get_global_timestamp($host, "recovery_timestamp");
@@ -199,37 +198,6 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             $sth = $pdo->prepare("INSERT INTO ttrss_plugin_storage (owner_uid, name, content) VALUES (0, ?, ?)");
             $sth->execute([self::PLUG_NAME, $content]);
         }
-    }
-
-    private function migrate_to_global_storage($host): void {
-        $pdo = $host->get_pdo();
-        // If uid 0 already has this plugin's row, migration already ran
-        $sth = $pdo->prepare("SELECT 1 FROM ttrss_plugin_storage WHERE owner_uid = 0 AND name = ? LIMIT 1");
-        $sth->execute([self::PLUG_NAME]);
-        if ($sth->fetch()) return;
-
-        // Migrate from admin uid 1 (or any user who has timestamps set)
-        $migrate_uid = method_exists($host, "get_owner_uid") ? $host->get_owner_uid() : null;
-        if ($migrate_uid === null || $migrate_uid === 0) {
-            // No user context (CLI); fall back to admin uid 1
-            $migrate_uid = 1;
-        }
-        $sth = $pdo->prepare("SELECT content FROM ttrss_plugin_storage WHERE owner_uid = ? AND name = ?");
-        $sth->execute([$migrate_uid, self::PLUG_NAME]);
-        $row = $sth->fetch(PDO::FETCH_ASSOC);
-        if (!$row) return;
-
-        $data = @unserialize($row["content"]) ?: [];
-        $fts = $data["failure_timestamp"] ?? null;
-        $rts = $data["recovery_timestamp"] ?? null;
-        if ($fts === null && $rts === null) return;
-
-        $this->set_global_timestamp($host, "failure_timestamp", $fts !== null ? (int)$fts : null);
-        if ($rts !== null) $this->set_global_timestamp($host, "recovery_timestamp", (int)$rts);
-
-        // Remove from per-user storage to avoid double-processing
-        $pdo->prepare("DELETE FROM ttrss_plugin_storage WHERE owner_uid = ? AND name = ?")
-            ->execute([$migrate_uid, self::PLUG_NAME]);
     }
 
     function index(): void {

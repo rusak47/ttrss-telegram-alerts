@@ -402,31 +402,30 @@ putenv("TG_ALERTS_ENDPOINT=http://global-bridge:8080/events");
 $gmProp = new ReflectionProperty($tg, 'is_global_mode');
 $gmProp->setAccessible(true);
 
-// Seed admin uid 1 storage with a failure timestamp, then switch to global mode.
-// Migration should move it to uid 0's plugin_storage row.
-$host->set($tg, "failure_timestamp", 1000000000);
-// Point host at a FakePdo seeded with uid1's per-user row (the source to migrate from)
-$fakePdo = new FakePdo([1 => ["Af_Telegram_Alerts" => serialize(["failure_timestamp" => 1000000000])]]);
+// In global mode timestamps live under uid 0 (system user).
+$fakePdo = new FakePdo([0 => ["Af_Telegram_Alerts" => serialize(["failure_timestamp" => 1000000000])]]);
 $host->pdo = $fakePdo;
 $resolveRef->invoke($tg);
 assert($gmProp->getValue($tg) === true, "global_mode_detected_from_env");
 
-// Failure timestamp migrated from uid 1 to uid 0 row
+// Failure timestamp read from uid 0 row
 $glob = $fakePdo->rows[0]["Af_Telegram_Alerts"] ? unserialize($fakePdo->rows[0]["Af_Telegram_Alerts"]) : [];
-assert(($glob["failure_timestamp"] ?? null) === 1000000000, "global_mode_migrates_uid1_failure_to_uid0");
+assert(($glob["failure_timestamp"] ?? null) === 1000000000, "global_mode_reads_uid0_failure");
 
-// The in-memory property reflects the migrated value
+// The in-memory property reflects the uid0 value
 $ftProp = new ReflectionProperty($tg, 'failure_timestamp');
 $ftProp->setAccessible(true);
 assert($ftProp->getValue($tg) === 1000000000, "global_mode_reads_failure_from_uid0");
 
-// Migration is idempotent: re-running resolveConfig does not double-migrate
+// Missing uid0 row => null
+$fakePdo2 = new FakePdo([]);
+$host->pdo = $fakePdo2;
 $resolveRef->invoke($tg);
-$glob2 = $fakePdo->rows[0]["Af_Telegram_Alerts"] ? unserialize($fakePdo->rows[0]["Af_Telegram_Alerts"]) : [];
-assert(($glob2["failure_timestamp"] ?? null) === 1000000000, "global_mode_migration_idempotent");
+assert($ftProp->getValue($tg) === null, "global_mode_null_when_no_uid0_row");
 
 // No env -> back to per-user mode
 putenv("TG_ALERTS_ENDPOINT");
+$host->pdo = null;
 $resolveRef->invoke($tg);
 assert($gmProp->getValue($tg) === false, "global_mode_off_without_env");
 
