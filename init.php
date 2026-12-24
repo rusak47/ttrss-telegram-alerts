@@ -13,6 +13,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
     private bool $is_global_mode = false;
     private bool $debug_enabled = false;
     private string $notify_label = "";
+    private ?int $owner_uid = null;
     private ?int $failure_timestamp = null;
     private ?int $recovery_timestamp = null;
 
@@ -183,20 +184,35 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
     }
 
     private function set_global_timestamp($host, string $key, ?int $value): void {
-        $pdo = $host->get_pdo();
-        $sth = $pdo->prepare("SELECT content FROM ttrss_plugin_storage WHERE owner_uid = 0 AND name = ?");
-        $sth->execute([self::PLUG_NAME]);
+        $this->set_storage_field($host->get_pdo(), 0, $key, $value);
+    }
+
+    // Read a single field from a user's plugin_storage row (serialized array).
+    private function get_storage_field($pdo, int $owner_uid, string $key) {
+        $sth = $pdo->prepare("SELECT content FROM ttrss_plugin_storage WHERE owner_uid = ? AND name = ?");
+        $sth->execute([$owner_uid, self::PLUG_NAME]);
+        $row = $sth->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return null;
+        $data = @unserialize($row["content"]);
+        if (!is_array($data)) return null;
+        return $data[$key] ?? null;
+    }
+
+    // Write a single field to a user's plugin_storage row (upsert).
+    private function set_storage_field($pdo, int $owner_uid, string $key, ?int $value): void {
+        $sth = $pdo->prepare("SELECT content FROM ttrss_plugin_storage WHERE owner_uid = ? AND name = ?");
+        $sth->execute([$owner_uid, self::PLUG_NAME]);
         $row = $sth->fetch(PDO::FETCH_ASSOC);
         $data = $row ? (@unserialize($row["content"]) ?: []) : [];
         $data[$key] = $value;
         $content = serialize($data);
 
         if ($row) {
-            $sth = $pdo->prepare("UPDATE ttrss_plugin_storage SET content = ? WHERE owner_uid = 0 AND name = ?");
-            $sth->execute([$content, self::PLUG_NAME]);
+            $sth = $pdo->prepare("UPDATE ttrss_plugin_storage SET content = ? WHERE owner_uid = ? AND name = ?");
+            $sth->execute([$content, $owner_uid, self::PLUG_NAME]);
         } else {
-            $sth = $pdo->prepare("INSERT INTO ttrss_plugin_storage (owner_uid, name, content) VALUES (0, ?, ?)");
-            $sth->execute([self::PLUG_NAME, $content]);
+            $sth = $pdo->prepare("INSERT INTO ttrss_plugin_storage (owner_uid, name, content) VALUES (?, ?, ?)");
+            $sth->execute([$owner_uid, self::PLUG_NAME, $content]);
         }
     }
 
@@ -533,6 +549,19 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         }
     }
 
+    // Write a timestamp in the correct scope: global (uid 0), explicit CLI
+    // owner_uid, or the current PluginHost owner (web request).
+    private function set_user_timestamp(string $key, ?int $value): void {
+        $host = $this->host ?: PluginHost::getInstance();
+        if ($this->is_global_mode) {
+            $this->set_global_timestamp($host, $key, $value);
+        } elseif ($this->owner_uid !== null) {
+            $this->set_storage_field($host->get_pdo(), $this->owner_uid, $key, $value);
+        } else {
+            $host->set($this, $key, $value);
+        }
+    }
+
     private function send_event($event) {
         if ($this->bridge_down_until !== null && time() < $this->bridge_down_until) {
             $remaining = $this->bridge_down_until - time();
@@ -586,13 +615,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             $this->bridge_down_until = time() + 60;
             if ($this->failure_timestamp === null) {
                 $this->failure_timestamp = time();
-                if ($this->is_global_mode) {
-                    $host = $this->host ?: PluginHost::getInstance();
-                    $this->set_global_timestamp($host, "failure_timestamp", $this->failure_timestamp);
-                } else {
-                    $host = $this->host ?: PluginHost::getInstance();
-                    $host->set($this, "failure_timestamp", $this->failure_timestamp);
-                }
+                $this->set_user_timestamp("failure_timestamp", $this->failure_timestamp);
             }
             return false;
         }
@@ -605,55 +628,144 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $this->bridge_down_until = null;
         if ($this->failure_timestamp !== null && $this->recovery_timestamp === null) {
             $this->recovery_timestamp = time();
-            $host = $this->host ?: PluginHost::getInstance();
-            if ($this->is_global_mode) {
-                $this->set_global_timestamp($host, "recovery_timestamp", $this->recovery_timestamp);
-            } else {
-                $host->set($this, "recovery_timestamp", $this->recovery_timestamp);
-            }
+            $this->set_user_timestamp("recovery_timestamp", $this->recovery_timestamp);
         }
         $this->_error_log("[TG_DELIVERY] Accepted: " . $response);
         return true;
     }
 
     public function handleResend(): void {
+        echo json_encode($this->runResend((int)($_SESSION["uid"] ?? 0)));
+    }
+
+    // Core resend logic shared by the web UI (save(resend=1)) and the standalone
+    // resend.php CLI script. Returns a result array instead of echoing JSON so it
+    // can be reused from CLI without a session.
+    //
+    // $owner_uid: explicit user id for per-user mode. Ignored in global mode.
+    public function runResend(?int $owner_uid = null): array {
         $host = $this->host ?: PluginHost::getInstance();
-        $owner_uid = (int)($_SESSION["uid"] ?? 0);
+        $pdo = $host->get_pdo();
 
         if ($this->is_global_mode) {
-            $this->failure_timestamp = $this->get_global_timestamp($host, "failure_timestamp")
-                ? (int)$this->get_global_timestamp($host, "failure_timestamp") : null;
-            $this->recovery_timestamp = $this->get_global_timestamp($host, "recovery_timestamp")
-                ? (int)$this->get_global_timestamp($host, "recovery_timestamp") : null;
-        }
+            $failure_ts = (int)($this->get_global_timestamp($host, "failure_timestamp") ?? null);
+            $recovery_ts = (int)($this->get_global_timestamp($host, "recovery_timestamp") ?? null);
 
-        $failure_ts = $this->failure_timestamp;
-        if ($failure_ts === null) {
-            echo json_encode(["success" => false, "message" => "No outage recorded"]);
-            return;
-        }
-
-        $recovery_ts = $this->recovery_timestamp ?? (time() + 3200);
-
-        if ($this->notify_label === "") {
-            $this->_debug_log("[TG_RESEND] No notify_label selected — resend skipped.");
-            if (class_exists("Logger")) {
-                Logger::log(E_USER_NOTICE, "TG_RESEND: No notify_label selected — resend skipped.");
+            if ($failure_ts === null) {
+                return ["skipped" => true, "reason" => "No outage recorded", "message" => "No outage recorded", "sent" => 0, "failed" => 0];
             }
-            echo json_encode(["success" => true, "message" => "No notify_label selected — resend skipped."]);
-            return;
+
+            $recovery_for_query = $recovery_ts ?? (time() + 3200);
+
+            // Global mode: iterate every user who has a notify_label configured.
+            // Outage timestamps are global (uid 0), but each user resends only
+            // articles matching their own notify_label — we are notifying that
+            // specific user, not the system user.
+            $sth = $pdo->prepare(
+                "SELECT DISTINCT owner_uid FROM ttrss_plugin_storage WHERE name = ?"
+            );
+            $sth->execute([self::PLUG_NAME]);
+            $uids = $sth->fetchAll(PDO::FETCH_COLUMN);
+
+            $total_sent = 0;
+            $total_failed = 0;
+            $skipped = [];
+            foreach ($uids as $uid_str) {
+                $uid = (int)$uid_str;
+                // Skip system user (uid 0) — it is only used for global timestamps,
+                // notifications are never sent to it.
+                if ($uid === 0) {
+                    continue;
+                }
+                $label = (string)($this->get_storage_field($pdo, $uid, "notify_label") ?? "");
+                if ($label === "") {
+                    $skipped[] = ["owner_uid" => $uid, "reason" => "No notify_label selected"];
+                    continue;
+                }
+
+                $this->owner_uid = $uid;
+                $this->notify_label = $label;
+
+                $r = $this->resend_articles_for_user($pdo, $uid, $label, $failure_ts, $recovery_for_query);
+                $total_sent += $r["sent"];
+                $total_failed += $r["failed"];
+            }
+
+            $cleared = false;
+            if ($total_sent > 0) {
+                $this->failure_timestamp = null;
+                $this->recovery_timestamp = null;
+                $this->set_global_timestamp($host, "failure_timestamp", null);
+                $this->set_global_timestamp($host, "recovery_timestamp", null);
+                $cleared = true;
+            }
+
+            $result = [
+                "success" => $total_failed === 0,
+                "message" => sprintf("Resent %d article(s), %d failed.", $total_sent, $total_failed),
+                "sent" => $total_sent,
+                "failed" => $total_failed,
+                "cleared" => $cleared,
+                "skipped" => false,
+            ];
+            if (!empty($skipped)) {
+                $result["skipped_users"] = $skipped;
+            }
+            return $result;
         }
 
-        $pdo = $host->get_pdo();
+        // Per-user mode: single user, per-user timestamps and notify_label.
+        $uid = $owner_uid ?? (int)($_SESSION["uid"] ?? 0);
+        $notify_label = (string)($this->get_storage_field($pdo, $uid, "notify_label") ?? "");
+        $failure_ts = (int)($this->get_storage_field($pdo, $uid, "failure_timestamp") ?? null);
+        $recovery_ts = (int)($this->get_storage_field($pdo, $uid, "recovery_timestamp") ?? null);
+
+        if ($failure_ts === null) {
+            return ["skipped" => true, "reason" => "No outage recorded", "message" => "No outage recorded", "sent" => 0, "failed" => 0];
+        }
+
+        $recovery_for_query = $recovery_ts ?? (time() + 3200);
+
+        if ($notify_label === "") {
+            return ["skipped" => true, "reason" => "No notify_label selected — resend skipped.", "message" => "No notify_label selected — resend skipped.", "sent" => 0, "failed" => 0];
+        }
+
+        $this->owner_uid = $uid;
+        $this->notify_label = $notify_label;
+
+        $r = $this->resend_articles_for_user($pdo, $uid, $notify_label, $failure_ts, $recovery_for_query);
+
+        $cleared = false;
+        if ($r["sent"] > 0) {
+            $this->failure_timestamp = null;
+            $this->recovery_timestamp = null;
+            $this->set_storage_field($pdo, $uid, "failure_timestamp", null);
+            $this->set_storage_field($pdo, $uid, "recovery_timestamp", null);
+            $cleared = true;
+        }
+
+        return [
+            "success" => $r["failed"] === 0,
+            "message" => sprintf("Resent %d article(s), %d failed.", $r["sent"], $r["failed"]),
+            "sent" => $r["sent"],
+            "failed" => $r["failed"],
+            "cleared" => $cleared,
+            "skipped" => false,
+        ];
+    }
+
+    // Run the unread-articles query for one user in the given outage window and
+    // send each matching article. Shared by both global and per-user paths.
+    private function resend_articles_for_user($pdo, int $uid, string $notify_label, int $failure_ts, int $recovery_ts): array {
         $sql = "
             SELECT e.id, e.guid, e.title, e.content, e.link, e.updated, e.date_entered, ue.owner_uid,
                    array_agg(l.caption ORDER BY l.caption) as labels
             FROM ttrss_entries e
-            JOIN ttrss_user_entries ue ON ue.ref_id = e.id 
+            JOIN ttrss_user_entries ue ON ue.ref_id = e.id
             JOIN ttrss_user_labels2 ul ON ul.article_id = e.id
-            JOIN ttrss_labels2 l ON l.id = ul.label_id 
+            JOIN ttrss_labels2 l ON l.id = ul.label_id
             WHERE ue.unread = true AND e.date_entered > ? AND e.date_entered < ?
-        " . ($this->is_global_mode ? "" : " AND ue.owner_uid = ?") . "
+            AND ue.owner_uid = ?
             GROUP BY e.id, e.guid, e.title, e.content, e.link, e.updated, e.date_entered, ue.owner_uid
             HAVING array_agg(l.caption)::text[] @> ARRAY[?]::text[]
             ORDER BY e.date_entered ASC
@@ -661,22 +773,18 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         $sth = $pdo->prepare($sql);
         $failure_date = date("Y-m-d H:i:s", $failure_ts);
         $recovery_date = date("Y-m-d H:i:s", $recovery_ts - 60);
-        $params = [$failure_date, $recovery_date];
-        if (!$this->is_global_mode) {
-            $params[] = $owner_uid;
-        }
-        $params[] = $this->notify_label;
-        $sth->execute($params);
+        $sth->execute([$failure_date, $recovery_date, $uid, $notify_label]);
         $articles = $sth->fetchAll(PDO::FETCH_ASSOC);
 
         $sent = 0;
         $failed = 0;
         foreach ($articles as $row) {
             $row_owner_uid = (int)$row["owner_uid"];
+            $date_entered = trim((string)($row["date_entered"] ?? ""));
             $article = [
                 "guid" => $row["guid"],
                 "title" => $row["title"],
-                "content" => $row["content"],
+                "content" => $date_entered . "<br>" . ($row["content"] ?? ""),
                 "link" => $row["link"],
                 "timestamp" => $row["updated"],
                 "guid_hashed" => null,
@@ -689,7 +797,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
                 $labels = $labelsRaw ?: [];
             }
             $labelsMap = array_combine($labels, $labels);
-            $event = $this->build_notify_event(0, $row_owner_uid, $article, [], [], $labelsMap ?: [$this->notify_label => $this->notify_label]);
+            $event = $this->build_notify_event(0, $row_owner_uid, $article, [], [], $labelsMap ?: [$notify_label => $notify_label]);
             if ($this->send_event($event)) {
                 $sent++;
             } else {
@@ -697,24 +805,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             }
         }
 
-        if ($sent > 0) {
-            $this->failure_timestamp = null;
-            $this->recovery_timestamp = null;
-            if ($this->is_global_mode) {
-                $this->set_global_timestamp($host, "failure_timestamp", null);
-                $this->set_global_timestamp($host, "recovery_timestamp", null);
-            } else {
-                $host->set($this, "failure_timestamp", null);
-                $host->set($this, "recovery_timestamp", null);
-            }
-        }
-
-        echo json_encode([
-            "success" => $failed === 0,
-            "message" => sprintf("Resent %d article(s), %d failed.", $sent, $failed),
-            "sent" => $sent,
-            "failed" => $failed
-        ]);
+        return ["sent" => $sent, "failed" => $failed];
     }
 
 }

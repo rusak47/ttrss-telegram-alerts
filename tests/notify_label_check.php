@@ -71,7 +71,26 @@ class FakePdo {
     function __construct(array $rows = []) { $this->rows = $rows; }
     function prepare(string $sql): FakeStatement { return new FakeStatement($this, $sql); }
     function queryResult(string $sql, array $params): ?array {
+        // SELECT DISTINCT owner_uid FROM ttrss_plugin_storage WHERE name = ?
+        if (strpos($sql, "SELECT DISTINCT owner_uid FROM ttrss_plugin_storage") !== false) {
+            $name = $params[0];
+            $uids = [];
+            foreach ($this->rows as $uid => $names) {
+                if (isset($names[$name])) {
+                    $uids[] = ["owner_uid" => (string)$uid];
+                }
+            }
+            return $uids;
+        }
         // SELECT content FROM ttrss_plugin_storage WHERE owner_uid = 0 AND name = ?
+        if (strpos($sql, "SELECT content FROM ttrss_plugin_storage WHERE owner_uid = 0") !== false) {
+            $name = $params[0];
+            if (isset($this->rows[0][$name])) {
+                return [["content" => $this->rows[0][$name]]];
+            }
+            return [];
+        }
+        // SELECT content FROM ttrss_plugin_storage WHERE owner_uid = ? AND name = ?
         if (strpos($sql, "SELECT content FROM ttrss_plugin_storage") !== false) {
             [$uid, $name] = $params;
             if (isset($this->rows[$uid][$name])) {
@@ -87,13 +106,19 @@ class FakePdo {
         // UPDATE / INSERT / DELETE: record and mutate
         $this->execs[] = [$sql, $params];
         if (strpos($sql, "UPDATE ttrss_plugin_storage") !== false) {
-            [$content, $name] = $params;
-            $this->rows[0][$name] = $content;
+            // NEW form: [$content, $owner_uid, $name]; OLD form: [$content, $name]
+            $content = $params[0];
+            $name = count($params) === 3 ? $params[2] : $params[1];
+            $uid = count($params) === 3 ? (int)$params[1] : 0;
+            $this->rows[$uid][$name] = $content;
             return null;
         }
         if (strpos($sql, "INSERT INTO ttrss_plugin_storage") !== false) {
-            [$name, $content] = $params;
-            $this->rows[0][$name] = $content;
+            // NEW form: [$owner_uid, $name, $content]; OLD form: [$name, $content]
+            $name = count($params) === 3 ? $params[1] : $params[0];
+            $content = count($params) === 3 ? $params[2] : $params[1];
+            $uid = count($params) === 3 ? (int)$params[0] : 0;
+            $this->rows[$uid][$name] = $content;
             return null;
         }
         if (strpos($sql, "DELETE FROM ttrss_plugin_storage") !== false) {
@@ -238,6 +263,7 @@ echo "PASS build_notify_event\n";
 // handleResend returns no outage message when failure_timestamp is null
 $host->set($tg, "failure_timestamp", null);
 $host->set($tg, "notify_label", "test");
+$host->pdo = new FakePdo([]); // no uid-1 row => no outage
 $_SESSION["uid"] = 1;
 $_POST = ["resend" => "1"];
 ob_start();
@@ -247,6 +273,7 @@ assert($resp["message"] === "No outage recorded", "resend_handles_no_failure");
 echo "PASS resend_handles_no_failure\n";
 
 // handleResend with empty notify_label logs warning and returns
+$host->pdo = new FakePdo([1 => ["Af_Telegram_Alerts" => serialize(["notify_label" => "", "failure_timestamp" => time() - 3600])]]);
 $host->set($tg, "failure_timestamp", time() - 3600);
 $host->set($tg, "last_resend_at", null);
 $host->set($tg, "notify_label", "");
@@ -431,5 +458,50 @@ assert($gmProp->getValue($tg) === false, "global_mode_off_without_env");
 
 echo "PASS global_mode_storage\n";
 
-    echo "ALL_OK\n";
+// ---- runResend() core logic (CLI-compatible) ----
+$runRef = new ReflectionMethod($tg, 'runResend');
+$runRef->setAccessible(true);
+
+// Global mode: no outage in uid0 row => skipped
+putenv("TG_ALERTS_ENDPOINT=http://global-bridge:8080/events");
+$host->pdo = new FakePdo([]);
+$resolveRef->invoke($tg);
+$r = $runRef->invoke($tg, null);
+assert($r["skipped"] === true && $r["reason"] === "No outage recorded", "runresend_global_no_outage");
+assert($r["sent"] === 0 && $r["failed"] === 0, "runresend_global_no_outage_zero");
+echo "PASS runresend_global_no_outage\n";
+
+// Global mode: outage present but users have no notify_label => skipped_users array
+// uid 0 (system) excluded even if it has no notify_label
+$host->pdo = new FakePdo([
+    0 => ["Af_Telegram_Alerts" => serialize(["failure_timestamp" => time() - 3600, "recovery_timestamp" => time()])],
+    1 => ["Af_Telegram_Alerts" => serialize(["notify_label" => ""])],
+]);
+$resolveRef->invoke($tg);
+$r = $runRef->invoke($tg, null);
+assert($r["skipped"] === false, "runresend_global_processes_despite_skip");
+assert(isset($r["skipped_users"]), "runresend_global_has_skipped_users_array");
+assert(count($r["skipped_users"]) === 1 && $r["skipped_users"][0]["owner_uid"] === 1, "runresend_global_excludes_uid0");
+echo "PASS runresend_global_iterates_users\n";
+
+// Per-user mode: no row for uid => skipped
+putenv("TG_ALERTS_ENDPOINT");
+$host->pdo = new FakePdo([]);
+$resolveRef->invoke($tg);
+$r = $runRef->invoke($tg, 5);
+assert($r["skipped"] === true && $r["reason"] === "No outage recorded", "runresend_peruser_no_outage");
+echo "PASS runresend_peruser_no_outage\n";
+
+// Per-user mode: outage + no notify_label => skipped, notify_label read from storage
+$host->pdo = new FakePdo([5 => ["Af_Telegram_Alerts" => serialize(["failure_timestamp" => time() - 3600, "recovery_timestamp" => time(), "notify_label" => ""])]]);
+$resolveRef->invoke($tg);
+$r = $runRef->invoke($tg, 5);
+assert($r["skipped"] === true && $r["reason"] === "No notify_label selected — resend skipped.", "runresend_peruser_no_label");
+echo "PASS runresend_peruser_no_label\n";
+
+// restore clean state
+putenv("TG_ALERTS_ENDPOINT");
+$host->pdo = null;
+
+echo "ALL_OK\n";
 }

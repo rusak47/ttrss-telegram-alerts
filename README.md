@@ -142,6 +142,79 @@ format directly.
 - **Logging:** all plugin logs go to PHP `error_log` with a prepended
   `[MM-DD HH:MM:SS]` timestamp and a `[TG_*]` tag (see `init.php`).
 
+## Auto-recovery / resend (`resend.php`)
+
+`HOOK_UPDATE_TASK` only fires in `update.php --feeds`, not in
+`update_daemon2.php --daemon-loop` (the daemon used in production), so
+in-plugin auto-recovery cannot be triggered automatically without patching
+TT-RSS core. `resend.php` is a standalone CLI script intended to be called
+by an external cron or scheduler to re-send unread articles that accumulated
+while the bridge was down.
+
+### Mode detection
+
+The same rule as the rest of the plugin:
+
+- **Global mode** — `TG_ALERTS_ENDPOINT` is set. Outage timestamps are
+  stored once under the `__system` user (uid 0) in `ttrss_plugin_storage`;
+  `runResend()` iterates all users with a `notify_label` configured and
+  resends articles to each user's bridge endpoint.
+- **Per-user mode** — `TG_ALERTS_ENDPOINT` is not set. Each user has their
+  own endpoint/token/notify_label/outage timestamps. `resend.php` iterates
+  every uid that has a `failure_timestamp` recorded in their own
+  `ttrss_plugin_storage` row and runs `runResend()` per user.
+
+### Cron / scheduler usage
+
+**Option A — external host cron (simplest, no container changes):**
+
+```cron
+# run every 5 minutes, global mode (TG_ALERTS_ENDPOINT set in container env)
+*/5 * * * * docker exec -i ttrss-app su app -c 'php85 /var/www/html/tt-rss/plugins.local/af_telegram_alerts/resend.php'
+```
+
+**Option B — in-container crond (recommended for `docker logs -f ttrss-updater`):**
+
+The `ttrss-updater` container is started with a wrapper entrypoint
+(`scripts/updater_with_cron.sh`) that:
+
+1. Installs a crontab entry (idempotent) that runs `resend.php` every 5 min
+2. Starts `crond` (inherited from the container env, so `TG_ALERTS_ENDPOINT`
+   and `TG_ALERTS_TOKEN` are read from environment, not hardcoded)
+3. `exec`s the original `/opt/tt-rss/updater.sh` (the update daemon)
+
+Since `crond` writes to stdout, resend output appears in
+`docker logs -f ttrss-updater`.
+
+To use Option B, update the `start_updater()` function in `ttrss.sh`:
+
+```sh
+-v "$HOME/Documents/ttrss-plugins/af_telegram_alerts/scripts/updater_with_cron.sh:/opt/tt-rss/updater_with_cron.sh:ro" \
+--entrypoint /opt/tt-rss/updater_with_cron.sh \
+```
+
+Both options require the one-time migration (`scripts/migrate_create_system_user.sh`)
+before the first resend.
+
+The script outputs JSON to stdout. One object per user in per-user mode
+(`{"owner_uid":N, "sent":X, "failed":Y, ...}`), or a single object (plus an
+optional `skipped_users` array) in global mode. A `skipped:true` result means
+no outage window or no `notify_label` is configured for that scope — not an
+error.
+
+### Prerequisites
+
+Before running `resend.php` for the first time, apply the one-time
+migration script to create the `__system` user and the unique index on
+`ttrss_plugin_storage (owner_uid, name)`:
+
+```
+$ docker exec -i ttrss-app su app -s /bin/sh -c 'sh /path/to/migrate_create_system_user.sh'
+```
+
+(see `scripts/migrate_create_system_user.sh` in this repo). The script is
+idempotent — safe to re-run after schema changes.
+
 ## Test action
 
 The filter action **"Log article payload (test)"** (`Af_Telegram_Alerts:probe`)
