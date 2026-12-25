@@ -173,18 +173,14 @@ The same rule as the rest of the plugin:
 */5 * * * * docker exec -i ttrss-app su app -c 'php85 /var/www/html/tt-rss/plugins.local/af_telegram_alerts/resend.php'
 ```
 
-**Option B — in-container crond (recommended for `docker logs -f ttrss-updater`):**
+**Option B — in-container loop (recommended for `docker logs -f ttrss-updater`):**
 
 The `ttrss-updater` container is started with a wrapper entrypoint
 (`scripts/updater_with_cron.sh`) that:
 
-1. Installs a crontab entry (idempotent) that runs `resend.php` every 5 min
-2. Starts `crond` (inherited from the container env, so `TG_ALERTS_ENDPOINT`
-   and `TG_ALERTS_TOKEN` are read from environment, not hardcoded)
+1. Starts a background loop running `resend.php` every 5 minutes
+2. The loop's stdout/stderr flows to Docker's stdout → `docker logs -f ttrss-updater`
 3. `exec`s the original `/opt/tt-rss/updater.sh` (the update daemon)
-
-Since `crond` writes to stdout, resend output appears in
-`docker logs -f ttrss-updater`.
 
 To use Option B, update the `start_updater()` function in `ttrss.sh`:
 
