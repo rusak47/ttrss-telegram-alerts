@@ -261,16 +261,15 @@ $filterRef->invoke($tg, 1, 7, $article, [], [], $actions);
 assert(count($tg->outbound) === 1, "event_sent_with_chat_id");
 echo "PASS filter_triggered_requires_chat_id\n";
 
-// 11) save() with sync_labels=1 and empty chat ID: no labels_sync event
+// 11) save() with sync_labels=1 and empty chat ID: no labels_sync event, flag stays 1 (not auto-unchecked)
 $tg->outbound = [];
 $host->pdo = new FakePdo();
 $host->set($tg, "tg_chat_id", "");
-$host->set($tg, "sync_labels", "1");
 $_POST = ["endpoint" => "http://x:8080/events", "token" => "t", "sync_labels" => "1",
           "notify_label" => "", "tg_chat_id" => ""];
 call_save($tg, $_POST);
 assert(count($tg->outbound) === 0, "no_labels_sync_without_chat_id");
-assert($host->get($tg, "sync_labels") === "1", "sync_flag_kept_when_disabled");
+assert($host->get($tg, "sync_labels") === "1", "sync_flag_not_unchecked_when_disabled");
 echo "PASS labels_sync_requires_chat_id\n";
 
 // 12) runResend per-user with empty chat ID: skipped
@@ -303,6 +302,27 @@ assert(strpos($html, 'Resend unread articles') === false, "resend_block_hidden_w
 assert(strpos($html, 'Recovery / Resend') === false, "recovery_header_hidden");
 assert(strpos($html, 'name="tg_chat_id"') !== false, "chat_field_still_shown");
 echo "PASS sync_and_recovery_blocks_hidden_without_chat_id\n";
+
+// 14) chat ID only saved when link succeeds; not saved on failure
+$host->pdo = new FakePdo();
+$host->set($tg, "tg_chat_id", "");
+$tg->outbound = [];
+$tg->next_status = 202; // success case
+$_POST = ["endpoint" => "http://x:8080/events", "token" => "t", "sync_labels" => "0",
+          "notify_label" => "", "tg_chat_id" => "77777"];
+call_save($tg, $_POST);
+assert($host->get($tg, "tg_chat_id") === "77777", "chat_id_saved_on_202");
+assert(count(array_filter($tg->outbound, fn($e) => ($e["event"] ?? "") === "link")) === 1, "link_sent_on_change");
+
+// failure case: chat ID NOT saved
+$host->pdo = new FakePdo();
+$host->set($tg, "tg_chat_id", "");
+$tg->outbound = [];
+$tg->next_status = 500; // failure
+$_POST["tg_chat_id"] = "88888";
+call_save($tg, $_POST);
+assert($host->get($tg, "tg_chat_id") === "", "chat_id_not_saved_on_500");
+echo "PASS chat_id_saved_only_on_success\n";
 
 echo "ALL_OK\n";
 }

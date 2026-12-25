@@ -97,38 +97,45 @@ private ?int $owner_uid = null;
         if (!$this->token_from_env) {
             $host->set($this, "token", $_POST["token"] ?? "");
         }
+
         $prev_chat_id = (string)($host->get($this, "tg_chat_id") ?? "");
-        if (array_key_exists("tg_chat_id", $_POST)) {
-            $host->set($this, "tg_chat_id", trim((string)$_POST["tg_chat_id"]));
-        }
-        $new_chat_id = $this->tg_chat_id = trim((string)($host->get($this, "tg_chat_id") ?? ""));
-        $host->set($this, "sync_labels", $new_chat_id !== "" ? ($_POST["sync_labels"] ?? "0") : "0");
-        $host->set($this, "notify_label", html_entity_decode($_POST["notify_label"] ?? "", ENT_QUOTES));
+        $posted_chat_id = trim((string)($_POST["tg_chat_id"] ?? ""));
 
         $this->resolveConfig();
 
-        /**
-         * One-shot link binding: on chat ID change (empty -> value or
-         * value1 -> value2), send a link event so the bridge binds this
-         * Telegram chat to the current owner. Unchanged value sends nothing.
-         */
-        if ($new_chat_id !== "" && $new_chat_id !== $prev_chat_id && preg_match('/^-?\d+$/', $new_chat_id)) {
-            $owner_uid = (int)($_SESSION["uid"] ?? 0);
-            if ($owner_uid > 0) {
-                $this->send_event([
-                    "event" => "link",
-                    "chat_id" => (int)$new_chat_id,
-                    "owner_uid" => $owner_uid,
-                ], true);
+        $chat_id_error = null;
+        if ($posted_chat_id !== "") {
+            if (!preg_match('/^-?\d+$/', $posted_chat_id)) {
+                $chat_id_error = __('Invalid Telegram chat ID: must be numeric.');
+            } elseif ($prev_chat_id !== $posted_chat_id) {
+                $owner_uid = (int)($_SESSION["uid"] ?? 0);
+                if ($owner_uid > 0) {
+                    $sent = $this->send_event([
+                        "event" => "link",
+                        "chat_id" => (int)$posted_chat_id,
+                        "owner_uid" => $owner_uid,
+                    ], true);
+                    if ($sent) {
+                        $host->set($this, "tg_chat_id", $posted_chat_id);
+                        $this->tg_chat_id = $posted_chat_id;
+                    } else {
+                        $chat_id_error = __('Telegram chat ID not saved: link failed (bridge unavailable or rejected).');
+                    }
+                }
             }
         }
+
+        $host->set($this, "sync_labels", $this->tg_chat_id !== "" ? ($_POST["sync_labels"] ?? "0") : "0");
+        $host->set($this, "notify_label", html_entity_decode($_POST["notify_label"] ?? "", ENT_QUOTES));
+
+        $this->resolveConfig();
 
         /**
          * One-time label seed: when sync_labels flag is set, sends all available
          * labels as a separate event so the bridge can populate its catalog.
          * Fires exactly once from save() when checkbox is toggled on.
          */
-        if (($_POST["sync_labels"] ?? "0") === "1") {
+        if (($this->tg_chat_id !== "" ? ($_POST["sync_labels"] ?? "0") : "0") === "1") {
             $owner_uid = (int)($_SESSION["uid"] ?? 0);
             if ($owner_uid > 0 && $this->tg_chat_id !== "") {
                 $labels = Labels::get_all($owner_uid);
@@ -137,12 +144,15 @@ private ?int $owner_uid = null;
                     "owner_uid" => $owner_uid,
                     "available_labels" => $labels,
                 ]);
-                // Auto-uncheck: only send once per toggle
                 $host->set($this, "sync_labels", "0");
             }
         }
 
-        $reply = ['success' => true, 'message' => __('Configuration saved.')];
+        if ($chat_id_error !== null) {
+            $reply = ['success' => false, 'message' => $chat_id_error];
+        } else {
+            $reply = ['success' => true, 'message' => __('Configuration saved.')];
+        }
         echo json_encode($reply);
     }
 
