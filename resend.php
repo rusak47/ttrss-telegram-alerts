@@ -3,7 +3,8 @@
  * resend.php — standalone auto-recovery / resend trigger for af_telegram_alerts.
  *
  * Runs outside backend.php / TT-RSS daemon (HOOK_UPDATE_TASK does not fire in
- * --daemon-loop), intended to be invoked by an external cron or scheduler.
+ * --daemon-loop), intended to be invoked periodically by an external scheduler
+ * or the in-container background loop defined in scripts/updater_with_loop.sh.
  *
  * Mode detection: TG_ALERTS_ENDPOINT env var.
  *   - set         -> global mode, shared bridge, timestamps under uid 0

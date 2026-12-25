@@ -148,8 +148,8 @@ format directly.
 `update_daemon2.php --daemon-loop` (the daemon used in production), so
 in-plugin auto-recovery cannot be triggered automatically without patching
 TT-RSS core. `resend.php` is a standalone CLI script intended to be called
-by an external cron or scheduler to re-send unread articles that accumulated
-while the bridge was down.
+by an external scheduler (host cron) or the in-container background loop to
+re-send unread articles that accumulated while the bridge was down.
 
 ### Mode detection
 
@@ -164,7 +164,7 @@ The same rule as the rest of the plugin:
   every uid that has a `failure_timestamp` recorded in their own
   `ttrss_plugin_storage` row and runs `runResend()` per user.
 
-### Cron / scheduler usage
+### Scheduling / usage
 
 **Option A — external host cron (simplest, no container changes):**
 
@@ -173,10 +173,10 @@ The same rule as the rest of the plugin:
 */5 * * * * docker exec -i ttrss-app su app -c 'php85 /var/www/html/tt-rss/plugins.local/af_telegram_alerts/resend.php'
 ```
 
-**Option B — in-container loop (recommended for `docker logs -f ttrss-updater`):**
+**Option B — in-container background loop (recommended; current setup):**
 
 The `ttrss-updater` container is started with a wrapper entrypoint
-(`scripts/updater_with_cron.sh`) that:
+(`scripts/updater_with_loop.sh`) that:
 
 1. Starts a background loop running `resend.php` every 5 minutes
 2. The loop's stdout/stderr flows to Docker's stdout → `docker logs -f ttrss-updater`
@@ -185,12 +185,32 @@ The `ttrss-updater` container is started with a wrapper entrypoint
 To use Option B, update the `start_updater()` function in `ttrss.sh`:
 
 ```sh
--v "$HOME/Documents/ttrss-plugins/af_telegram_alerts/scripts/updater_with_cron.sh:/opt/tt-rss/updater_with_cron.sh:ro" \
---entrypoint /opt/tt-rss/updater_with_cron.sh \
+-v "$HOME/Documents/ttrss-plugins/af_telegram_alerts/scripts/updater_with_loop.sh:/opt/tt-rss/updater_with_loop.sh:ro" \
+--entrypoint /opt/tt-rss/updater_with_loop.sh \
 ```
 
 Both options require the one-time migration (`scripts/migrate_create_system_user.sh`)
 before the first resend.
+
+#### Why in-container cron is not used
+
+Busybox `crond` (the only cron in the tt-rss image) captures each job's
+stdout/stderr into internal pipes and routes it to the mail spool
+(`/var/mail/<user>`), not to its own file descriptors. Its own fd 0/1/2 are
+`/dev/null`. Consequences:
+
+- Job output never reaches Docker's stdout, so `docker logs -f ttrss-updater`
+  stays silent — delivery results are invisible unless you log into the
+  container and read the mail spool.
+- There is no working MTA in the image, so the captured output is simply
+  lost.
+- Cron has no way to inherit the wrapper's stdout, and redirecting each job
+  into a file reintroduces file-based logging the user explicitly rejected.
+
+A plain background `while ... sleep` loop in the entrypoint shares Docker's
+stdout by inheritance, so its output lands in `docker logs` for free — that
+is why the loop replaces cron inside the container (external host cron,
+Option A, remains fine).
 
 The script outputs JSON to stdout. One object per user in per-user mode
 (`{"owner_uid":N, "sent":X, "failed":Y, ...}`), or a single object (plus an

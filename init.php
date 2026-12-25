@@ -514,7 +514,6 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             "event" => "article_labels_matched",
             "feed_id" => (int)$feed_id,
             "owner_uid" => (int)$owner_uid,
-            "chat_uid" => (int)$owner_uid, //telegram user id (@userinfobot)
             "article" => [
                 "guid" => $article["guid"] ?? null,
                 "guid_hashed" => $article["guid_hashed"] ?? null,
