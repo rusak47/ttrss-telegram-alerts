@@ -288,19 +288,21 @@ assert($r["skipped"] === true, "resend_skipped_without_chat_id");
 assert(strpos($r["reason"], "No Telegram chat ID") !== false, "resend_skip_reason_mentions_chat_id");
 echo "PASS resend_requires_chat_id\n";
 
-// 13) index() hides resend block when chat ID is empty
+// 13) index() hides sync/resend blocks completely when chat ID is empty
 $host->pdo = new FakePdo();
 $host->set($tg, "tg_chat_id", "");
 $host->set($tg, "failure_timestamp", time() - 3600);
 $host->set($tg, "notify_label", "test");
 $resolveRef->invoke($tg);
-$host->set($tg, "tg_chat_id", "");
 ob_start();
 $indexRef->invoke($tg);
 $html = ob_get_clean();
+assert(strpos($html, 'name="sync_labels"') === false, "sync_block_hidden_without_chat_id");
+assert(strpos($html, 'Sync all labels once') === false, "sync_header_hidden");
 assert(strpos($html, 'Resend unread articles') === false, "resend_block_hidden_without_chat_id");
-assert(strpos($html, 'Telegram chat ID not set') !== false, "chat_id_hint_shown");
-echo "PASS resend_block_hidden_without_chat_id\n";
+assert(strpos($html, 'Recovery / Resend') === false, "recovery_header_hidden");
+assert(strpos($html, 'name="tg_chat_id"') !== false, "chat_field_still_shown");
+echo "PASS sync_and_recovery_blocks_hidden_without_chat_id\n";
 
 echo "ALL_OK\n";
 }

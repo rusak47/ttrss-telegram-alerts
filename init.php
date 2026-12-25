@@ -306,18 +306,19 @@ private ?int $owner_uid = null;
                     <?= __("Numeric Telegram user ID from the bot. Saved changes trigger a one-shot link to your chat (run /start in the bot first). Events, label syncing, and recovery resend are disabled until a valid chat ID is set.") ?></div>
             </div>
 
+            <?php if ($this->tg_chat_id !== ""): ?>
             <header><?= __("Sync all labels once:") ?></header>
-            <div style="margin-bottom: 15px; opacity: <?= $this->tg_chat_id !== "" ? 1 : 0.5 ?>;">
+            <div style="margin-bottom: 15px;">
                 <input dojoType="dijit.form.CheckBox"
                     name="sync_labels"
                     value="1"
                     <?php if ($sync_labels === "1"): ?>checked<?php endif; ?>/>
-                <label style="display: inline; margin-left: 5px;"><?= __("Send full label list as seed event (one-time; requires Telegram chat ID).") ?></label>
+                <label style="display: inline; margin-left: 5px;"><?= __("Send full label list as seed event (one-time).") ?></label>
             </div>
+            <?php endif; ?>
 
             <header><?= __("Notify label:") ?></header>
-            <div style="opacity: <?= $this->tg_chat_id !== "" ? 1 : 0.5 ?>;"><?php if ($this->tg_chat_id === ""): ?><div style="font-size: 11px; color: gray;"><?= __("Label selection and article delivery require a Telegram chat ID.") ?></div><?php endif; ?></div>
-            <div style="margin-bottom: 15px; opacity: <?= $this->tg_chat_id !== "" ? 1 : 0.5 ?>;">
+            <div style="margin-bottom: 15px;">
                 <select dojoType="dijit.form.Select" name="notify_label" style="width: 100%;">
                     <option value=""<?php if ($notify_label === ""): ?> selected<?php endif; ?>><?= __("None selected") ?></option>
                     <?php foreach ($labels as $label): ?>
@@ -343,11 +344,6 @@ private ?int $owner_uid = null;
                     onclick="Notify.progress('Resending unread articles...', true); xhr.post('backend.php', {op: 'Af_Telegram_Alerts', plugin: 'Af_Telegram_Alerts', method: 'save', resend: '1'}, function(reply) { Notify.info(reply.message || reply); });">
                     <?= __("Resend unread articles") ?>
                 </button>
-            </div>
-        <?php elseif ($this->failure_timestamp !== null): ?>
-            <header><?= __("Recovery / Resend:") ?></header>
-            <div style="margin-bottom: 15px; background: #f9f9f9; padding: 10px; border: 1px solid #ddd; border-radius: 4px;">
-                <p style="color: orange;"><?= __("Telegram chat ID not set — event sending disabled until configured.") ?></p>
             </div>
         <?php endif; ?>
 
