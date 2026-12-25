@@ -153,9 +153,10 @@ This plugin initiates the chat↔owner binding required by the bridge
 - All event types (`article_labels_matched`, `labels_sync`, `link`) require a valid
   `tg_chat_id` to be set. Without it, the plugin logs `"No Telegram chat ID configured"`
   and skips the send.
-- Label syncing via the checkbox is **disabled** (grayed out) when `tg_chat_id` is empty.
-- The **Resend unread articles** button only appears when both an outage is recorded
-  AND a valid Telegram chat ID is configured.
+- Label syncing via the checkbox is **hidden** when `tg_chat_id` is empty. The checkbox
+  is also not saved (the field is not rendered).
+- The **Resend unread articles** section (`Recovery / Resend:`) only appears when both
+  an outage is recorded AND a valid Telegram chat ID is configured.
 - Users without a configured `tg_chat_id` are excluded from `runResend()` iteration
   in global mode (skipped with reason "No Telegram chat ID configured").
 - `/start` must be run with the bot before linking; otherwise the bridge returns 404.
