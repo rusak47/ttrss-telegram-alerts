@@ -130,7 +130,7 @@ private ?int $owner_uid = null;
          */
         if (($_POST["sync_labels"] ?? "0") === "1") {
             $owner_uid = (int)($_SESSION["uid"] ?? 0);
-            if ($owner_uid > 0) {
+            if ($owner_uid > 0 && $this->tg_chat_id !== "") {
                 $labels = Labels::get_all($owner_uid);
                 $this->send_event([
                     "event" => "labels_sync",
@@ -303,21 +303,21 @@ private ?int $owner_uid = null;
                     style="width: 100%;"
                     value="<?= htmlspecialchars($this->tg_chat_id) ?>"/>
                 <div style="font-size: 11px; color: gray;">
-                    <?= __("Numeric Telegram user ID from the bot. Saved changes trigger a one-shot link to your chat (run /start in the bot first).") ?>
-                </div>
+                    <?= __("Numeric Telegram user ID from the bot. Saved changes trigger a one-shot link to your chat (run /start in the bot first). Events, label syncing, and recovery resend are disabled until a valid chat ID is set.") ?></div>
             </div>
 
             <header><?= __("Sync all labels once:") ?></header>
-            <div style="margin-bottom: 15px;">
+            <div style="margin-bottom: 15px; opacity: <?= $this->tg_chat_id !== "" ? 1 : 0.5 ?>;">
                 <input dojoType="dijit.form.CheckBox"
                     name="sync_labels"
                     value="1"
                     <?php if ($sync_labels === "1"): ?>checked<?php endif; ?>/>
-                <label style="display: inline; margin-left: 5px;"><?= __("Send full label list as seed event (one-time).") ?></label>
+                <label style="display: inline; margin-left: 5px;"><?= __("Send full label list as seed event (one-time; requires Telegram chat ID).") ?></label>
             </div>
 
             <header><?= __("Notify label:") ?></header>
-            <div style="margin-bottom: 15px;">
+            <div style="opacity: <?= $this->tg_chat_id !== "" ? 1 : 0.5 ?>;"><?php if ($this->tg_chat_id === ""): ?><div style="font-size: 11px; color: gray;"><?= __("Label selection and article delivery require a Telegram chat ID.") ?></div><?php endif; ?></div>
+            <div style="margin-bottom: 15px; opacity: <?= $this->tg_chat_id !== "" ? 1 : 0.5 ?>;">
                 <select dojoType="dijit.form.Select" name="notify_label" style="width: 100%;">
                     <option value=""<?php if ($notify_label === ""): ?> selected<?php endif; ?>><?= __("None selected") ?></option>
                     <?php foreach ($labels as $label): ?>
@@ -332,7 +332,7 @@ private ?int $owner_uid = null;
                 <?php endif; ?>
             </div>
 
-        <?php if ($this->failure_timestamp !== null): ?>
+        <?php if ($this->failure_timestamp !== null && $this->tg_chat_id !== ""): ?>
             <header><?= __("Recovery / Resend:") ?></header>
             <div style="margin-bottom: 15px; background: #f9f9f9; padding: 10px; border: 1px solid #ddd; border-radius: 4px;">
                 <p><?= sprintf(__("Bridge was down since %s"), date("m-d H:i:s", $this->failure_timestamp)) ?></p>
@@ -343,6 +343,11 @@ private ?int $owner_uid = null;
                     onclick="Notify.progress('Resending unread articles...', true); xhr.post('backend.php', {op: 'Af_Telegram_Alerts', plugin: 'Af_Telegram_Alerts', method: 'save', resend: '1'}, function(reply) { Notify.info(reply.message || reply); });">
                     <?= __("Resend unread articles") ?>
                 </button>
+            </div>
+        <?php elseif ($this->failure_timestamp !== null): ?>
+            <header><?= __("Recovery / Resend:") ?></header>
+            <div style="margin-bottom: 15px; background: #f9f9f9; padding: 10px; border: 1px solid #ddd; border-radius: 4px;">
+                <p style="color: orange;"><?= __("Telegram chat ID not set — event sending disabled until configured.") ?></p>
             </div>
         <?php endif; ?>
 
@@ -467,6 +472,11 @@ private ?int $owner_uid = null;
             if (class_exists("Logger")) {
                 Logger::log(E_USER_NOTICE, "TG_DELIVERY: No notify_label selected — set it in plugin settings for recovery resend.");
             }
+            return;
+        }
+
+        if ($this->tg_chat_id === "") {
+            $this->_debug_log("[TG_NOTIFY_NO_CHAT] No Telegram chat ID configured - event skipped.");
             return;
         }
 
@@ -740,10 +750,16 @@ private ?int $owner_uid = null;
                     continue;
                 }
 
-                $this->owner_uid = $uid;
-                $this->notify_label = $label;
+            $this->owner_uid = $uid;
+            $this->notify_label = $label;
 
-                $r = $this->resend_articles_for_user($pdo, $uid, $label, $failure_ts, $recovery_for_query);
+            $chat_id = (string)($this->get_storage_field($pdo, $uid, "tg_chat_id") ?? "");
+            if ($chat_id === "") {
+                $skipped[] = ["owner_uid" => $uid, "reason" => "No Telegram chat ID configured — resend skipped."];
+                continue;
+            }
+
+            $r = $this->resend_articles_for_user($pdo, $uid, $label, $failure_ts, $recovery_for_query);
                 $total_sent += $r["sent"];
                 $total_failed += $r["failed"];
             }
@@ -785,6 +801,11 @@ private ?int $owner_uid = null;
 
         if ($notify_label === "") {
             return ["skipped" => true, "reason" => "No notify_label selected — resend skipped.", "message" => "No notify_label selected — resend skipped.", "sent" => 0, "failed" => 0];
+        }
+
+        $chat_id = (string)($this->get_storage_field($pdo, $uid, "tg_chat_id") ?? "");
+        if ($chat_id === "") {
+            return ["skipped" => true, "reason" => "No Telegram chat ID configured — resend skipped.", "message" => "No Telegram chat ID configured — resend skipped.", "sent" => 0, "failed" => 0];
         }
 
         $this->owner_uid = $uid;

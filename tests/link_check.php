@@ -66,7 +66,8 @@ class FakePdo {
     function prepare(string $sql): FakeStatement { return new FakeStatement($this, $sql); }
     function queryResult(string $sql, array $params): ?array {
         if (strpos($sql, "SELECT content FROM ttrss_plugin_storage") !== false) {
-            [$uid, $name] = $params;
+            $uid = $params[0] ?? 0;
+            $name = $params[1] ?? "";
             if (isset($this->rows[$uid][$name])) {
                 return [["content" => $this->rows[$uid][$name]]];
             }
@@ -240,6 +241,66 @@ assert(strpos($html, 'value="55555"') !== false, "chat_field_shows_stored_value"
 putenv("TG_ALERTS_ENDPOINT");
 putenv("TG_ALERTS_TOKEN");
 echo "PASS chat_field_rendered_always\n";
+
+// 10) hook_filter_triggered: no event when tg_chat_id empty; one event when set
+$tg->outbound = [];
+$host->set($tg, "notify_label", "test");
+$host->set($tg, "tg_chat_id", "");
+$resolveRef = new ReflectionMethod($tg, 'resolveConfig');
+$resolveRef->setAccessible(true);
+$resolveRef->invoke($tg);
+$filterRef = new ReflectionMethod($tg, 'hook_filter_triggered');
+$filterRef->setAccessible(true);
+$article = ["guid" => "g", "title" => "T", "content" => "<p>body</p>", "link" => "http://l", "timestamp" => 1];
+$actions = [["type" => "label", "param" => "test"]];
+$filterRef->invoke($tg, 1, 7, $article, [], [], $actions);
+assert(count($tg->outbound) === 0, "no_event_without_chat_id");
+$host->set($tg, "tg_chat_id", "99999");
+$resolveRef->invoke($tg);
+$filterRef->invoke($tg, 1, 7, $article, [], [], $actions);
+assert(count($tg->outbound) === 1, "event_sent_with_chat_id");
+echo "PASS filter_triggered_requires_chat_id\n";
+
+// 11) save() with sync_labels=1 and empty chat ID: no labels_sync event
+$tg->outbound = [];
+$host->pdo = new FakePdo();
+$host->set($tg, "tg_chat_id", "");
+$host->set($tg, "sync_labels", "1");
+$_POST = ["endpoint" => "http://x:8080/events", "token" => "t", "sync_labels" => "1",
+          "notify_label" => "", "tg_chat_id" => ""];
+call_save($tg, $_POST);
+assert(count($tg->outbound) === 0, "no_labels_sync_without_chat_id");
+assert($host->get($tg, "sync_labels") === "1", "sync_flag_kept_when_disabled");
+echo "PASS labels_sync_requires_chat_id\n";
+
+// 12) runResend per-user with empty chat ID: skipped
+putenv("TG_ALERTS_ENDPOINT");
+$host->pdo = new FakePdo([7 => ["Af_Telegram_Alerts" => serialize([
+    "failure_timestamp" => time() - 3600,
+    "recovery_timestamp" => time(),
+    "notify_label" => "test",
+    "tg_chat_id" => "",
+])]]);
+$runRef = new ReflectionMethod($tg, 'runResend');
+$runRef->setAccessible(true);
+$r = $runRef->invoke($tg, 7);
+assert($r["skipped"] === true, "resend_skipped_without_chat_id");
+assert(strpos($r["reason"], "No Telegram chat ID") !== false, "resend_skip_reason_mentions_chat_id");
+echo "PASS resend_requires_chat_id\n";
+
+// 13) index() hides resend block when chat ID is empty
+$host->pdo = new FakePdo();
+$host->set($tg, "tg_chat_id", "");
+$host->set($tg, "failure_timestamp", time() - 3600);
+$host->set($tg, "notify_label", "test");
+$resolveRef->invoke($tg);
+$host->set($tg, "tg_chat_id", "");
+ob_start();
+$indexRef->invoke($tg);
+$html = ob_get_clean();
+assert(strpos($html, 'Resend unread articles') === false, "resend_block_hidden_without_chat_id");
+assert(strpos($html, 'Telegram chat ID not set') !== false, "chat_id_hint_shown");
+echo "PASS resend_block_hidden_without_chat_id\n";
 
 echo "ALL_OK\n";
 }

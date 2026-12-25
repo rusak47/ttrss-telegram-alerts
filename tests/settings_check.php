@@ -97,9 +97,18 @@ class Logger {
 
 require "/var/www/html/tt-rss/plugins.local/af_telegram_alerts/init.php";
 
+// Subclass intercepting outbound HTTP so save() labels_sync doesn't hit the network.
+class SilentPlugin extends Af_Telegram_Alerts {
+    public array $outbound = [];
+    public function http_post(string $endpoint, string $token, string $payload): array {
+        $this->outbound[] = json_decode($payload, true);
+        return [202, '{"ok":true}', ""];
+    }
+}
+
 $host = new FakeHost();
-$tg = new Af_Telegram_Alerts();
-$hostProp = new ReflectionProperty($tg, 'host');
+$tg = new SilentPlugin();
+$hostProp = new ReflectionProperty('Af_Telegram_Alerts', 'host');
 $hostProp->setAccessible(true);
 $hostProp->setValue($tg, $host);
 
@@ -113,21 +122,9 @@ $token_file = "/run/secrets/test-token";
 
 $host->set($tg, "endpoint", $endpoint);
 $host->set($tg, "token_file", $token_file);
+$host->set($tg, "tg_chat_id", "12345");
 
-// Stub send_event to capture events without hitting curl/network
-$captured_events = [];
-$sendEventRef = new ReflectionMethod($tg, 'send_event');
-$sendEventRef->setAccessible(true);
-$sendEvent = function($e) use (&$captured_events, $tg, $sendEventRef) {
-    $captured_events[] = $e;
-};
-$sendEventRef->setAccessible(true);
-// We can't easily override a private method on an instance, so instead we test
-// labels_sync by checking that save() with sync_labels=1 does NOT crash and
-// the flag auto-clears. To actually verify the event was sent, we check the
-// host was cleared.
-
-// save writes to host (sync_labels=0 — no labels_sync expected)
+// Labels sync and other events are intercepted via http_post override above.
 $saveRef = new ReflectionMethod($tg, 'save');
 $saveRef->setAccessible(true);
 
@@ -154,8 +151,7 @@ assert(strpos($reply["message"], "saved") !== false, "json_response_message");
 echo "PASS save_returns_json\n";
 
 // save with sync_labels=1 should fire labels_sync and auto-clear the flag.
-// Since we can't intercept private send_event directly, we verify the
-// post-save state: sync_labels must be auto-cleared to "0".
+// http_post override intercepts the dispatch so we just verify state changes.
 $host->set($tg, "sync_labels", "1");
 $_POST["sync_labels"] = "1";
 

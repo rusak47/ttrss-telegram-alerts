@@ -128,31 +128,37 @@ field changes on save — see [Chat binding](#chat-binding-and-the-link-event)):
 ## Chat binding and the `link` event
 
 This plugin initiates the chat↔owner binding required by the bridge
-(https://github.com/rusak47/tt-rss-plugin-bridge-telegram-alerts):
+(https://github.com/rusak47/tt-rss-plugin-bridge-telegram-alerts).
+
+### Telegram chat ID (per-user, always visible)
+
+| Field | Description |
+|-------|-------------|
+| **Telegram chat ID** | Your numeric Telegram user ID from the bot. Per-user, always shown (never read from `TG_ALERTS_*` env vars). When empty, article delivery events are **not sent**, label syncing is **disabled**, and recovery resend is **skipped**. |
+
+### How it works
 
 1. **Get your chat ID.** Start a chat with the Telegram bot (`/start`) — your
    numeric user ID appears in the first reply or via a `whoami`-style command.
 2. **Fill "Telegram chat ID"** in Preferences → Telegram Alerts and save.
-3. On save, the plugin POSTs a `link` event (`chat_id`, `owner_uid`) to the
+3. On save, the plugin POSTs a one-shot `link` event (`chat_id`, `owner_uid`) to the
    bridge. The bridge binds your subscriber row to your TTRSS owner UID if the
    subscriber exists (created by `/start`) and is still unlinked.
+4. **Linking is one-way:** the bridge rejects re-linking an already-bound chat
+   (HTTP 409). Changing the field does not unbind — it only re-attempts the link
+   when the field was previously empty or the bind was never made.
 
-Rules:
+### Requirements
 
-- **Per-user, always visible.** The field is per-user and independent of
-  `TG_ALERTS_ENDPOINT`/`TG_ALERTS_TOKEN`; it is shown to every user even in
-  global mode. Each user links their own chat — there is no single shared
-  binding for all users.
-- **Send on change only.** A `link` event fires exactly when the saved value
-  differs from the stored one. Re-saving an unchanged value sends nothing.
-- **First bind wins.** The bridge rejects re-linking an already-bound chat
-  (HTTP 409). Changing the field value does not unbind or rebind — it only
-  re-attempts if the previous value was empty or never bound.
-- **Prerequisite.** The bridge returns 404 until the subscriber exists; run
-  `/start` with the bot first, then re-save settings. The plugin logs a hint
-  instead of queuing retries.
-- **Not an outage signal.** `link` responses (202/409) never touch the
-  circuit-breaker (`failure_timestamp`/`recovery_timestamp`) state.
+- All event types (`article_labels_matched`, `labels_sync`, `link`) require a valid
+  `tg_chat_id` to be set. Without it, the plugin logs `"No Telegram chat ID configured"`
+  and skips the send.
+- Label syncing via the checkbox is **disabled** (grayed out) when `tg_chat_id` is empty.
+- The **Resend unread articles** button only appears when both an outage is recorded
+  AND a valid Telegram chat ID is configured.
+- Users without a configured `tg_chat_id` are excluded from `runResend()` iteration
+  in global mode (skipped with reason "No Telegram chat ID configured").
+- `/start` must be run with the bot before linking; otherwise the bridge returns 404.
 
 ## Behaviour details
 
