@@ -1,24 +1,14 @@
 #!/bin/sh -e
-# Wrapper for ttrss-updater: start crond (reads TG_* env from the container)
-# then exec the update daemon as before.
+# Wrapper for ttrss-updater: run resend.php every 5 min in background
+# (output goes to Docker stdout -> docker logs -f ttrss-updater),
+# then exec the original update daemon entrypoint.
 
-# Install the crontab entry if not already present (idempotent).
-if ! crontab -l 2>/dev/null | grep -q 'af_telegram_alerts/resend.php'; then
-    # Build new crontab file
-    tmpfile=$(mktemp)
-    cat /dev/null > "$tmpfile"
-    # Copy existing crontab, removing any old resend.php lines
-    crontab -l 2>/dev/null | grep -v 'af_telegram_alerts/resend.php' > "$tmpfile" 2>/dev/null || true
-    # Append the new entry
-    echo '*/5 * * * * /usr/bin/php85 /var/www/html/tt-rss/plugins.local/af_telegram_alerts/resend.php 2>&1' >> "$tmpfile"
-    crontab "$tmpfile"
-    rm -f "$tmpfile"
-    echo "Installed af_telegram_alerts resend crontab entry."
-fi
+# Run resend loop in background; its stdout is inherited from Docker's fd 1.
+(
+    while true; do
+        /usr/bin/php85 /var/www/html/tt-rss/plugins.local/af_telegram_alerts/resend.php 2>&1
+        sleep 300
+    done
+) &
 
-# Start crond; it inherits the container env (TG_ALERTS_ENDPOINT, TG_ALERTS_TOKEN).
-# crond writes to stdout, so `docker logs -f ttrss-updater` shows the resend output.
-crond
-
-# Delegate to the original updater entrypoint.
 exec /opt/tt-rss/updater.sh "$@"
