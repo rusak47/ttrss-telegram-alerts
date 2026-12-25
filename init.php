@@ -102,7 +102,7 @@ private ?int $owner_uid = null;
             $host->set($this, "tg_chat_id", trim((string)$_POST["tg_chat_id"]));
         }
         $new_chat_id = $this->tg_chat_id = trim((string)($host->get($this, "tg_chat_id") ?? ""));
-        $host->set($this, "sync_labels", $_POST["sync_labels"] ?? "0");
+        $host->set($this, "sync_labels", $new_chat_id !== "" ? ($_POST["sync_labels"] ?? "0") : "0");
         $host->set($this, "notify_label", html_entity_decode($_POST["notify_label"] ?? "", ENT_QUOTES));
 
         $this->resolveConfig();
