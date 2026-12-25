@@ -8,12 +8,32 @@ error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 class Plugin {}
 class PluginHost {
     const HOOK_FILTER_TRIGGERED = 'hook_filter_triggered';
+    const HOOK_PREFS_TABS = 'hook_prefs_tabs';
 }
 interface IHandler {}
 
 class FakeHost {
+    public $storage = [];
     function add_filter_action($p, $name, $desc) {}
     function add_hook($type, $sender, $priority = 50) {}
+    function set($sender, $name, $value): void {
+        $idx = $sender::class;
+        $this->storage[$idx] ??= [];
+        $this->storage[$idx][$name] = $value;
+    }
+    function get($sender, $name, $default_value = false) {
+        $idx = $sender::class;
+        return $this->storage[$idx][$name] ?? $default_value;
+    }
+    function get_pdo() {
+        if (!property_exists($this, 'pdo') || $this->pdo === null) $this->pdo = new class {
+            function prepare(string $sql) { return new class {
+                function execute(array $p = []) { return true; }
+                function fetch($m = 0) { return null; }
+            }; }
+        };
+        return $this->pdo;
+    }
 }
 
 require "/var/www/html/tt-rss/plugins.local/af_telegram_alerts/init.php";

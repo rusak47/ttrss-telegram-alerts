@@ -12,8 +12,9 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
     private bool $endpoint_from_env = false;
     private bool $is_global_mode = false;
     private bool $debug_enabled = false;
-    private string $notify_label = "";
-    private ?int $owner_uid = null;
+private string $notify_label = "";
+private string $tg_chat_id = "";
+private ?int $owner_uid = null;
     private ?int $failure_timestamp = null;
     private ?int $recovery_timestamp = null;
 
@@ -96,10 +97,31 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         if (!$this->token_from_env) {
             $host->set($this, "token", $_POST["token"] ?? "");
         }
+        $prev_chat_id = (string)($host->get($this, "tg_chat_id") ?? "");
+        if (array_key_exists("tg_chat_id", $_POST)) {
+            $host->set($this, "tg_chat_id", trim((string)$_POST["tg_chat_id"]));
+        }
+        $new_chat_id = $this->tg_chat_id = trim((string)($host->get($this, "tg_chat_id") ?? ""));
         $host->set($this, "sync_labels", $_POST["sync_labels"] ?? "0");
         $host->set($this, "notify_label", html_entity_decode($_POST["notify_label"] ?? "", ENT_QUOTES));
 
         $this->resolveConfig();
+
+        /**
+         * One-shot link binding: on chat ID change (empty -> value or
+         * value1 -> value2), send a link event so the bridge binds this
+         * Telegram chat to the current owner. Unchanged value sends nothing.
+         */
+        if ($new_chat_id !== "" && $new_chat_id !== $prev_chat_id && preg_match('/^-?\d+$/', $new_chat_id)) {
+            $owner_uid = (int)($_SESSION["uid"] ?? 0);
+            if ($owner_uid > 0) {
+                $this->send_event([
+                    "event" => "link",
+                    "chat_id" => (int)$new_chat_id,
+                    "owner_uid" => $owner_uid,
+                ], true);
+            }
+        }
 
         /**
          * One-time label seed: when sync_labels flag is set, sends all available
@@ -160,6 +182,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
 
         $this->debug_enabled = filter_var(getenv("TG_ALERTS_DEBUG"), FILTER_VALIDATE_BOOLEAN);
         $this->notify_label = $host->get($this, "notify_label") ?? "";
+        $this->tg_chat_id = (string)($host->get($this, "tg_chat_id") ?? "");
 
         if ($this->is_global_mode) {
             $ts = $this->get_global_timestamp($host, "failure_timestamp");
@@ -272,6 +295,17 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
                 <?php endif; ?>
             </div>
         <?php endif; ?>
+
+            <header><?= __("Telegram chat ID:") ?></header>
+            <div style="margin-bottom: 10px;">
+                <input dojoType="dijit.form.TextBox"
+                    name="tg_chat_id"
+                    style="width: 100%;"
+                    value="<?= htmlspecialchars($this->tg_chat_id) ?>"/>
+                <div style="font-size: 11px; color: gray;">
+                    <?= __("Numeric Telegram user ID from the bot. Saved changes trigger a one-shot link to your chat (run /start in the bot first).") ?>
+                </div>
+            </div>
 
             <header><?= __("Sync all labels once:") ?></header>
             <div style="margin-bottom: 15px;">
@@ -562,7 +596,10 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
         }
     }
 
-    private function send_event($event) {
+    // $link: link-event semantics — 409 (chat already bound) and 404 (subscriber
+    // unknown, /start not run yet) are expected states, not outages: they never
+    // touch failure/recovery timestamps and do not re-arm the circuit breaker.
+    private function send_event($event, bool $link = false) {
         if ($this->bridge_down_until !== null && time() < $this->bridge_down_until) {
             $remaining = $this->bridge_down_until - time();
             $minutes = floor($remaining / 60);
@@ -590,6 +627,47 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
             return false;
         }
 
+        [$http_code, $response, $error] = $this->http_post($endpoint, $token, $payload);
+
+        if ($response === false || $http_code >= 500) {
+            $this->_error_log("[TG_DELIVERY] Failed: HTTP " . $http_code . " " . $error . " " . $response);
+            $this->bridge_down_until = time() + 60;
+            if ($this->failure_timestamp === null) {
+                $this->failure_timestamp = time();
+                $this->set_user_timestamp("failure_timestamp", $this->failure_timestamp);
+            }
+            return false;
+        }
+
+        if ($http_code !== 202) {
+            if ($link) {
+                if ($http_code === 409) {
+                    $this->_error_log("[TG_LINK] Chat already bound (HTTP 409); binding left unchanged.");
+                    return true;
+                }
+                if ($http_code === 404) {
+                    $this->_error_log("[TG_LINK] Rejected (HTTP 404): subscriber unknown — run /start in the bot first.");
+                } else {
+                    $this->_error_log("[TG_DELIVERY] Rejected: HTTP " . $http_code . " " . $response);
+                }
+            } else {
+                $this->_error_log("[TG_DELIVERY] Rejected: HTTP " . $http_code . " " . $response);
+            }
+            return false;
+        }
+
+        $this->bridge_down_until = null;
+        if ($this->failure_timestamp !== null && $this->recovery_timestamp === null) {
+            $this->recovery_timestamp = time();
+            $this->set_user_timestamp("recovery_timestamp", $this->recovery_timestamp);
+        }
+        $this->_error_log("[TG_DELIVERY] Accepted: " . $response);
+        return true;
+    }
+
+    // Transport seam: real curl by default; a test subclass can override
+    // to intercept outbound payloads without a network.
+    protected function http_post(string $endpoint, string $token, string $payload): array {
         $ch = curl_init($endpoint);
 
         curl_setopt_array($ch, [
@@ -610,28 +688,7 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
 
         curl_close($ch);
 
-        if ($response === false || $http_code >= 500) {
-            $this->_error_log("[TG_DELIVERY] Failed: HTTP " . $http_code . " " . $error . " " . $response);
-            $this->bridge_down_until = time() + 60;
-            if ($this->failure_timestamp === null) {
-                $this->failure_timestamp = time();
-                $this->set_user_timestamp("failure_timestamp", $this->failure_timestamp);
-            }
-            return false;
-        }
-
-        if ($http_code !== 202) {
-            $this->_error_log("[TG_DELIVERY] Rejected: HTTP " . $http_code . " " . $response);
-            return false;
-        }
-
-        $this->bridge_down_until = null;
-        if ($this->failure_timestamp !== null && $this->recovery_timestamp === null) {
-            $this->recovery_timestamp = time();
-            $this->set_user_timestamp("recovery_timestamp", $this->recovery_timestamp);
-        }
-        $this->_error_log("[TG_DELIVERY] Accepted: " . $response);
-        return true;
+        return [$http_code, $response, $error];
     }
 
     public function handleResend(): void {

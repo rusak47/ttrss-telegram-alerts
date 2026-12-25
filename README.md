@@ -39,6 +39,7 @@ Configure in **Preferences → Telegram Alerts** tab:
 | Bridge endpoint URL | `http://telegram-alerts:8080/events` | HTTP(S) URL of the bridge service that accepts JSON events. Expects `202 Accepted` on success. When set via `TG_ALERTS_ENDPOINT`, the field and label are hidden from non-admins; administrators see the endpoint URL and a note that it comes from the env var. |
 | Bridge token | _(empty)_ | Bearer token sent as `Authorization: Bearer <token>`. Entered directly in the settings form; no default. When set via `TG_ALERTS_TOKEN`, the token field and label are hidden from non-admins; administrators see a "Set via TG_ALERTS_TOKEN" notice with the value never shown. Leave blank to send without an Authorization header. |
 | Sync all labels once | unchecked | One-time: on save, sends a `labels_sync` event with your full label list so the bridge can populate its catalog. The checkbox auto-unchecks after sending. |
+| Telegram chat ID | _(empty)_ | Your numeric Telegram user ID (from the bot, e.g. via `/start`). Per-user, always shown (never read from `TG_ALERTS_*` env vars). Whenever the saved value **changes** (empty→value, or value1→value2) on save, the plugin POSTs a one-shot `link` event so the bridge binds this chat to your owner UID. Binding is one-way on the bridge side: first bind wins; a later change does not unbind — it only re-attempts the link when the field was previously empty or the bind was never made. See [Chat binding and the `link` event](#chat-binding-and-the-link-event). |
 
 Environment variables (when set, the corresponding field and label are hidden from non-admins and `save()` won't overwrite them; administrators still see the endpoint value and/or the "Set via ..." notice):
 
@@ -112,6 +113,46 @@ The plugin POSTs JSON with `Content-Type: application/json`:
 Each `available_labels` entry is a formatted string with `id`, `caption`,
 `fg_color`, and `bg_color` fields. `Labels::get_all()` returns the DB
 format directly.
+
+`link` (sent automatically from the settings form when the Telegram chat ID
+field changes on save — see [Chat binding](#chat-binding-and-the-link-event)):
+
+```json
+{
+  "event": "link",
+  "chat_id": 123456789,
+  "owner_uid": 1
+}
+```
+
+## Chat binding and the `link` event
+
+This plugin initiates the chat↔owner binding required by the bridge
+(https://github.com/rusak47/tt-rss-plugin-bridge-telegram-alerts):
+
+1. **Get your chat ID.** Start a chat with the Telegram bot (`/start`) — your
+   numeric user ID appears in the first reply or via a `whoami`-style command.
+2. **Fill "Telegram chat ID"** in Preferences → Telegram Alerts and save.
+3. On save, the plugin POSTs a `link` event (`chat_id`, `owner_uid`) to the
+   bridge. The bridge binds your subscriber row to your TTRSS owner UID if the
+   subscriber exists (created by `/start`) and is still unlinked.
+
+Rules:
+
+- **Per-user, always visible.** The field is per-user and independent of
+  `TG_ALERTS_ENDPOINT`/`TG_ALERTS_TOKEN`; it is shown to every user even in
+  global mode. Each user links their own chat — there is no single shared
+  binding for all users.
+- **Send on change only.** A `link` event fires exactly when the saved value
+  differs from the stored one. Re-saving an unchanged value sends nothing.
+- **First bind wins.** The bridge rejects re-linking an already-bound chat
+  (HTTP 409). Changing the field value does not unbind or rebind — it only
+  re-attempts if the previous value was empty or never bound.
+- **Prerequisite.** The bridge returns 404 until the subscriber exists; run
+  `/start` with the bot first, then re-save settings. The plugin logs a hint
+  instead of queuing retries.
+- **Not an outage signal.** `link` responses (202/409) never touch the
+  circuit-breaker (`failure_timestamp`/`recovery_timestamp`) state.
 
 ## Behaviour details
 

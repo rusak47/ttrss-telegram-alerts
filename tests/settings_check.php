@@ -27,6 +27,8 @@ class Labels {
 class FakeHost {
     public $storage = [];
     public $owner_uid;
+    public $pdo;
+    function __construct() { $this->pdo = new FakePdo(); }
     function add_filter_action($p, $name, $desc) {}
     function add_hook($type, $sender, $priority = 50) {}
     function set($sender, $name, $value): void {
@@ -38,6 +40,59 @@ class FakeHost {
         $idx = $sender::class;
         return $this->storage[$idx][$name] ?? $default_value;
     }
+    function get_pdo() { return $this->pdo; }
+    function get_owner_uid(): ?int { return $this->owner_uid ?? 1; }
+}
+
+class FakePdo {
+    public array $rows = [];
+    function __construct(array $rows = []) { $this->rows = $rows; }
+    function prepare(string $sql): FakeStatement { return new FakeStatement($this, $sql); }
+    function queryResult(string $sql, array $params): ?array {
+        if (strpos($sql, "SELECT content FROM ttrss_plugin_storage") !== false) {
+            [$uid, $name] = $params;
+            if (isset($this->rows[$uid][$name])) {
+                return [["content" => $this->rows[$uid][$name]]];
+            }
+            return [];
+        }
+        if (strpos($sql, "UPDATE ttrss_plugin_storage") !== false) {
+            $content = $params[0];
+            $name = count($params) === 3 ? $params[2] : $params[1];
+            $uid = count($params) === 3 ? (int)$params[1] : 0;
+            $this->rows[$uid][$name] = $content;
+            return null;
+        }
+        if (strpos($sql, "INSERT INTO ttrss_plugin_storage") !== false) {
+            $name = count($params) === 3 ? $params[1] : $params[0];
+            $content = count($params) === 3 ? $params[2] : $params[1];
+            $uid = count($params) === 3 ? (int)$params[0] : 0;
+            $this->rows[$uid][$name] = $content;
+            return null;
+        }
+        return null;
+    }
+}
+class FakeStatement {
+    public $pdo;
+    public string $sql;
+    public array $params = [];
+    public ?array $result = null;
+    function __construct(FakePdo $pdo, string $sql) { $this->pdo = $pdo; $this->sql = $sql; }
+    function execute(array $params = []): bool {
+        $this->params = $params;
+        $this->result = $this->pdo->queryResult($this->sql, $params);
+        return true;
+    }
+    function fetchAll(int $mode = 0): array { return $this->result ?: []; }
+    function fetch(int $mode = 0): mixed { return $this->result ? ($this->result[0] ?? null) : null; }
+}
+
+class UserHelper {
+    const ACCESS_LEVEL_ADMIN = 10;
+}
+class Logger {
+    public static function log($level, $msg) {}
 }
 
 require "/var/www/html/tt-rss/plugins.local/af_telegram_alerts/init.php";
