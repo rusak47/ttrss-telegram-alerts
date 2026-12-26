@@ -9,15 +9,17 @@ delivers the messages.
 
 ## How it works
 
-1. Create a TT-RSS filter that matches the articles you care about.
-2. Give that filter a **plugin action** `Af_Telegram_Alerts:probe` and/or
-   assign **labels** with the same filter.
-3. When any filter matches, the plugin collects the assigned labels and sends
-   an `article_labels_matched` event (title, description, link, images,
-   labels) to the bridge.
+1. Create a TT-RSS filter that matches the articles you care about and assign
+   one or more **labels** to that filter.
+2. Tiny Tiny RSS invokes the plugin automatically whenever any filter matches an
+   article — no plugin action on the filter is required for delivery.
+3. The plugin checks the matched article's labels. An event is sent only when
+   the article carries the configured **notify label** — no label, no delivery.
+   When sent, the event includes the article's assigned labels along with
+   title, description, link, and images.
 4. A filter with a **delete** action suppresses the notification entirely.
 
-Articles with no labels assigned are not sent, so at least one label should be assigned before article reaches plugin.
+Articles with no labels assigned are not sent, so at least one label should be assigned before the article reaches the plugin.
 
 ## Installation
 
@@ -53,11 +55,13 @@ Environment variables (when set, the corresponding field and label are hidden fr
 2. Set **Bridge endpoint URL** if your bridge is not at the default
    `http://telegram-alerts:8080/events` (e.g. a Docker Compose service name
    or an external host).
-3. Optionally tick **Sync all labels once** and hit **Save** to seed the
-   bridge with your label catalog.
-
-   If **Filters** create rules that assign labels to matching articles,
-   labelled articles are delivered to the bridge.
+4. Choose a **Notify label** and save. Only articles matching that label are
+   forwarded.
+5. In **Filters**, create rules that assign labels to matching articles.
+   Tiny Tiny RSS calls the plugin automatically on every filter match, so
+   labelled articles are delivered to the bridge with no further configuration.
+   Optionally tick **Sync all labels once** and hit **Save** to seed the bridge
+   with your label catalog.
 
 ## Token configuration
 
@@ -283,9 +287,3 @@ $ docker exec -i ttrss-app su app -s /bin/sh -c 'sh /path/to/migrate_create_syst
 
 (see `scripts/migrate_create_system_user.sh` in this repo). The script is
 idempotent — safe to re-run after schema changes.
-
-## Test action
-
-The filter action **"Log article payload (test)"** (`Af_Telegram_Alerts:probe`)
-only logs the matched article payload to the PHP error log. Use it to verify
-filters fire without sending anything to the bridge.
