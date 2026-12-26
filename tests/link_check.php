@@ -148,6 +148,10 @@ $link_events = array_values(array_filter($tg->outbound, fn($e) => ($e["event"] ?
 assert(count($link_events) === 1, "fresh_chat_id_one_link_event");
 assert($link_events[0]["chat_id"] === 12345, "chat_id_is_int");
 assert($link_events[0]["owner_uid"] === 7, "owner_uid_is_session_uid");
+$label_events = array_values(array_filter($tg->outbound, fn($e) => ($e["event"] ?? "") === "labels_sync"));
+assert(count($label_events) === 1, "fresh_link_triggers_labels_sync");
+assert($label_events[0]["owner_uid"] === 7, "labels_sync_owner_uid");
+assert(isset($label_events[0]["available_labels"]), "labels_sync_has_available_labels");
 assert($host->get($tg, "tg_chat_id") === "12345", "chat_id_persisted_to_host");
 echo "PASS save_new_chat_id_sends_link\n";
 
@@ -323,6 +327,52 @@ $_POST["tg_chat_id"] = "88888";
 call_save($tg, $_POST);
 assert($host->get($tg, "tg_chat_id") === "", "chat_id_not_saved_on_500");
 echo "PASS chat_id_saved_only_on_success\n";
+
+// 15) "Send link event" button: appears only when chat ID is set
+$host->pdo = new FakePdo();
+$host->set($tg, "tg_chat_id", "12345");
+$_SESSION["access_level"] = 0;
+$indexRef = new ReflectionMethod($tg, 'index');
+$indexRef->setAccessible(true);
+ob_start();
+$indexRef->invoke($tg);
+$html = ob_get_clean();
+assert(strpos($html, 'relink: "1"') !== false || strpos($html, 'Send link event') !== false, "link_button_shown_with_chat_id");
+assert(strpos($html, 're-sends the link event') !== false, "link_button_has_help_text");
+
+// button hidden when no chat ID
+$host->set($tg, "tg_chat_id", "");
+ob_start();
+$indexRef->invoke($tg);
+$html = ob_get_clean();
+assert(strpos($html, 'Send link event') === false, "link_button_hidden_without_chat_id");
+echo "PASS link_button_visibility\n";
+
+// 16) relink button: reports real bridge result, not just "sent"
+$host->pdo = new FakePdo();
+$host->set($tg, "tg_chat_id", "12345");
+
+// successful bridge response
+$tg->next_status = 202;
+$tg->next_body = '{"ok":true}';
+$_POST = ["relink" => "1"];
+$out = call_save($tg, $_POST);
+$data = json_decode($out, true);
+assert($data["success"] === true, "relink_reports_success_on_202");
+assert($data["message"] === "Link event sent.", "relink_success_message");
+assert($tg->outbound[count($tg->outbound)-1]["event"] === "link", "relink_sends_link_event");
+assert($tg->outbound[count($tg->outbound)-2]["event"] === "labels_sync", "relink_triggers_labels_sync");
+
+// bridge down (500)
+$tg->next_status = 500;
+$tg->next_body = '{"ok":false}';
+$_POST = ["relink" => "1"];
+$out = call_save($tg, $_POST);
+$data = json_decode($out, true);
+assert($data["success"] === false, "relink_reports_failure_on_500");
+assert(strpos($data["message"], "bridge unavailable") !== false, "relink_failure_message");
+
+echo "PASS relink_reports_bridge_result\n";
 
 echo "ALL_OK\n";
 }

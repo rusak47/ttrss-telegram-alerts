@@ -147,6 +147,10 @@ This plugin initiates the chat↔owner binding required by the bridge
 4. **Linking is one-way:** the bridge rejects re-linking an already-bound chat
    (HTTP 409). Changing the field does not unbind — it only re-attempts the link
    when the field was previously empty or the bind was never made.
+5. **Send link event button** appears under the chat ID field only after a
+   successful linking response saved a chat ID. It POSTs
+   `backend.php?op=Af_Telegram_Alerts&method=save&relink=1` and re-sends the
+   `link` event for the stored chat ID without re-saving other settings.
 
 ### Requirements
 

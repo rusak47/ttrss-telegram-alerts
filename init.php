@@ -12,9 +12,9 @@ class Af_Telegram_Alerts extends Plugin implements IHandler {
     private bool $endpoint_from_env = false;
     private bool $is_global_mode = false;
     private bool $debug_enabled = false;
-private string $notify_label = "";
-private string $tg_chat_id = "";
-private ?int $owner_uid = null;
+    private string $notify_label = "";
+    private string $tg_chat_id = "";
+    private ?int $owner_uid = null;
     private ?int $failure_timestamp = null;
     private ?int $recovery_timestamp = null;
 
@@ -91,6 +91,38 @@ private ?int $owner_uid = null;
             return;
         }
 
+        if (($_POST["relink"] ?? "") === "1") {
+            $this->resolveConfig();
+            if ($this->tg_chat_id !== "" && preg_match('/^-?\d+$/', $this->tg_chat_id)) {
+                $owner_uid = (int)($_SESSION["uid"] ?? 0);
+                if ($owner_uid > 0) {
+                    $sent = $this->send_event([
+                        "event" => "link",
+                        "chat_id" => (int)$this->tg_chat_id,
+                        "owner_uid" => $owner_uid,
+                    ], true);
+                    if ($sent) {
+                        $reply = ['success' => true, 'message' => __('Link event sent.')];
+                        // follow-up label sync on successful link/relink
+                        $labels = Labels::get_all($owner_uid);
+                        $this->send_event([
+                            "event" => "labels_sync",
+                            "owner_uid" => $owner_uid,
+                            "available_labels" => $labels,
+                        ]);
+                    } else {
+                        $reply = ['success' => false, 'message' => __('Telegram chat ID not linked: bridge unavailable or rejected.')];
+                    }
+                } else {
+                    $reply = ['success' => false, 'message' => __('No owner session available.')];
+                }
+            } else {
+                $reply = ['success' => false, 'message' => __('No chat ID configured yet.')];
+            }
+            echo json_encode($reply);
+            return;
+        }
+
         if (!$this->endpoint_from_env) {
             $host->set($this, "endpoint", $_POST["endpoint"] ?? "");
         }
@@ -118,6 +150,13 @@ private ?int $owner_uid = null;
                     if ($sent) {
                         $host->set($this, "tg_chat_id", $posted_chat_id);
                         $this->tg_chat_id = $posted_chat_id;
+                        // follow-up label sync on successful initial link
+                        $labels = Labels::get_all($owner_uid);
+                        $this->send_event([
+                            "event" => "labels_sync",
+                            "owner_uid" => $owner_uid,
+                            "available_labels" => $labels,
+                        ]);
                     } else {
                         $chat_id_error = __('Telegram chat ID not saved: link failed (bridge unavailable or rejected).');
                     }
@@ -312,8 +351,18 @@ private ?int $owner_uid = null;
                     name="tg_chat_id"
                     style="width: 100%;"
                     value="<?= htmlspecialchars($this->tg_chat_id) ?>"/>
-                <div style="font-size: 11px; color: gray;">
-                    <?= __("Numeric Telegram user ID from the bot. Saved changes trigger a one-shot link to your chat (run /start in the bot first). Events, label syncing, and recovery resend are disabled until a valid chat ID is set.") ?></div>
+                <div style="font-size: 11px; color: gray; margin-top: 4px;">
+                    <?= __("Numeric Telegram user ID from the bot. Saved changes trigger a one-shot link to your chat (run /start in the bot first). Events, label syncing, and recovery resend are disabled until a valid chat ID is set.") ?>
+                </div>
+                <?php if ($this->tg_chat_id !== ""): ?>
+                    <div style="margin-top: 8px;">
+                        <button type="button" style="font-size: 11px; padding: 4px 10px;"
+                            onclick="Notify.progress('Sending link event...', true); xhr.post('backend.php', {op: 'Af_Telegram_Alerts', plugin: 'Af_Telegram_Alerts', method: 'save', relink: '1'}, function(reply) { Notify.info(reply.message || reply); });">
+                            <?= __("Send link event") ?>
+                        </button>
+                        <span style="font-size: 11px; color: gray; margin-left: 6px;"><?= __("Re-sends the link event to the bridge.") ?></span>
+                    </div>
+                <?php endif; ?>
             </div>
 
             <?php if ($this->tg_chat_id !== ""): ?>
